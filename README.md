@@ -1,337 +1,541 @@
-# Aalnase Miningcore
+# Miningcore Ubuntu 24 + MFLEX + WebUI
 
-Custom Miningcore fork maintained by Aalnase.
+A ready-to-install Ubuntu 24.04+ mining-pool stack for **MFLEX / Multiflex**.
 
-This fork is based on Miningcore and includes additional coin-specific integrations and fixes for selected coins, especially MFLEX / Multiflex, XELIS, and ZANO.
+This repository contains an Aalnase Miningcore fork plus installer scripts for a practical MFLEX pool server:
 
-Active branch:
+- Miningcore built for .NET 10
+- PostgreSQL 18 database setup
+- Multiflex Core daemon/CLI built from source
+- generated MFLEX Miningcore pool config
+- optional static WebUI served by Nginx
+- optional Let's Encrypt HTTPS
+- systemd services, UFW, fail2ban, log rotation, and maintenance timer
 
-    main
-
-There is no separate dev branch required for normal use.
-
----
-
-## Overview
-
-This repository contains a customized Miningcore version with:
-
-- MFLEX / Multiflex support
-- MFLEX-specific pool switch for config.json
-- XELIS support fixes
-- XELIS HashV3 native library integration
-- Automatic build and copy of libxelishashv3.so during dotnet publish
-- ZANO-related Miningcore compatibility fixes
-- Native source integration under src/Native/
-- Repository cleanup to avoid committing production configs, wallets, secrets, logs or database dumps
-
-This fork is intended for operators who need these additional coin integrations on top of Miningcore.
+The easiest path is the **bare-metal Ubuntu installer**. Docker is available for the Miningcore process itself, but Docker does **not** currently install the full MFLEX daemon + PostgreSQL + WebUI stack for you.
 
 ---
 
-## Clone
+## Quick install: full server
 
-Clone the repository including submodules:
+Use this on a fresh Ubuntu 24.04 or newer VPS/server.
 
-    git clone --recurse-submodules -b main https://github.com/Aalnase/aalnase-miningcore.git miningcore
+```bash
+apt update
+apt install -y git ca-certificates
+git clone https://github.com/Aalnase/miningcore-ubuntu24-mflex-webui.git
+cd miningcore-ubuntu24-mflex-webui
+sudo ./contrib/install/install-ubuntu-24.04.sh
+```
 
-Or with SSH:
+The installer asks for:
 
-    git clone --recurse-submodules -b main git@github.com:Aalnase/aalnase-miningcore.git miningcore
+```text
+Pool mode [home]:
+```
 
-Enter the directory:
+Choose:
 
-    cd miningcore
+- `public` for a public internet pool
+- `home` for a LAN/home test pool
 
-If the repository was cloned without submodules, initialize them manually:
+If WebUI is enabled, it also asks for:
 
-    git submodule update --init --recursive
+```text
+WebUI domain/subdomain:
+Let's Encrypt email:
+```
+
+Example non-interactive public install with WebUI/HTTPS:
+
+```bash
+sudo POOL_MODE=public \
+  INSTALL_WEBUI=true \
+  WEBUI_DOMAIN=pool.example.com \
+  LETSENCRYPT_EMAIL=admin@example.com \
+  ./contrib/install/install-ubuntu-24.04.sh
+```
+
+For a small VPS, use conservative build parallelism:
+
+```bash
+sudo BUILD_JOBS=1 POOL_MODE=public \
+  INSTALL_WEBUI=true \
+  WEBUI_DOMAIN=pool.example.com \
+  LETSENCRYPT_EMAIL=admin@example.com \
+  ./contrib/install/install-ubuntu-24.04.sh
+```
 
 ---
 
 ## Requirements
 
-Install typical build dependencies:
+### Operating system
 
-    sudo apt update
-    sudo apt install -y git build-essential cmake
+- Ubuntu 24.04 LTS or newer
+- root or sudo access
+- public IPv4/IPv6 recommended for public pools
 
-Install the .NET SDK required by this Miningcore version.
+### DNS for WebUI/HTTPS
 
-Check your installed .NET version:
+If you want the WebUI with Let's Encrypt HTTPS, point the domain to the server **before** running the installer:
 
-    dotnet --version
+```text
+pool.example.com  A  <your-server-ip>
+```
 
----
+Check DNS from the server:
 
-## Build
+```bash
+getent ahostsv4 pool.example.com
+```
 
-Build and publish Miningcore:
+### Server size
 
-    dotnet publish src/Miningcore/Miningcore.csproj \
-      -c Release \
-      -p:UseAppHost=true \
-      -o build
+Builds are CPU/RAM heavy because Miningcore native hashing libraries and Multiflex Core are compiled from source.
 
-After a successful build, the output directory should contain:
+Recommended for a comfortable install:
 
-    build/Miningcore
-    build/libxelishashv3.so
+- 4+ GB RAM
+- 2+ vCPU
+- 40+ GB disk
 
-Check the build output:
+Small VPS minimum:
 
-    test -x build/Miningcore && echo "Miningcore OK"
-    ls -lh build/libxelishashv3.so
+- 2 GB RAM can work, but use `BUILD_JOBS=1`
+- add swap before building if the provider image has none
 
----
+Example swap setup on a small VPS:
 
-## XELIS HashV3 native integration
+```bash
+fallocate -l 4G /swapfile
+chmod 600 /swapfile
+mkswap /swapfile
+swapon /swapfile
+```
 
-This fork includes the XELIS HashV3 native library source under:
+Make it persistent if desired:
 
-    src/Native/libxelishashv3/
+```bash
+echo '/swapfile none swap sw 0 0' >> /etc/fstab
+```
 
-During dotnet publish, the project automatically runs CMake and copies the resulting native library to the publish output:
+Why this matters: if the kernel kills the compiler, you will see errors like:
 
-    build/libxelishashv3.so
+```text
+g++: fatal error: Killed signal terminated program cc1plus
+```
 
-Manual copying is no longer required.
+Then re-run with:
 
-This is no longer needed:
-
-    cp -a /tmp/xelis-hash/C/libxelishashv3.so build/
-
-The build integration is handled by:
-
-    src/Miningcore/Miningcore.csproj
-
----
-
-## MFLEX / Multiflex support
-
-This fork includes support for MFLEX, the ticker for Multiflex.
-
-MFLEX requires coin-specific Miningcore behavior that is not part of standard upstream Miningcore. To keep this fork safe for other SHA256 coins, MFLEX-specific logic is enabled through a pool-level config switch.
-
-For MFLEX pools, add this section to the pool object in config.json:
-
-    "mflex": {
-      "enabled": true
-    }
-
-Example pool section:
-
-    {
-      "id": "mflex",
-      "enabled": true,
-      "coin": "mflex",
-      "address": "YOUR_POOL_WALLET_ADDRESS",
-
-      "mflex": {
-        "enabled": true
-      }
-    }
-
-The important part is:
-
-    "mflex": {
-      "enabled": true
-    }
-
-When this switch is enabled, the fork applies MFLEX-specific behavior for that pool.
-
-For non-MFLEX coins, do not add the mflex section, or set it to false:
-
-    "mflex": {
-      "enabled": false
-    }
-
-This keeps other coins compatible with normal Miningcore behavior.
+```bash
+sudo BUILD_JOBS=1 ./contrib/install/install-ubuntu-24.04.sh
+```
 
 ---
 
-A neutral example pool configuration is available at:
+## What the installer installs
 
-    examples/multiflex_pool.json
+`contrib/install/install-ubuntu-24.04.sh` installs and configures:
 
-This file contains placeholder values only. Replace wallet address, RPC user, RPC password, ports and payout settings with your own production values.
+- Microsoft .NET 10 SDK/runtime
+- native build dependencies
+- PostgreSQL 18 and the Miningcore database/schema
+- Miningcore under `/opt/miningcore`
+- Multiflex Core under `/opt/multiflexcoin`
+- `multiflexd.service`
+- `miningcore.service`
+- generated `/etc/multiflexcoin/multiflex.conf`
+- generated `/etc/miningcore/config.json`
+- UFW firewall rules
+- fail2ban for SSH
+- sysctl hardening
+- logrotate for Miningcore and Multiflex logs
+- daily maintenance timer for PostgreSQL `VACUUM (ANALYZE)` and safe cleanup
 
-## MFLEX notes
+When `INSTALL_WEBUI=true`, it also installs:
 
-MFLEX support is intended for Multiflex nodes and pools that require MFLEX-specific block construction, coinbase handling or block submission behavior.
-
-Use the mflex.enabled switch only for MFLEX pools.
-
-Before running MFLEX in production, test:
-
-- daemon RPC connectivity
-- wallet address configuration
-- block template creation
-- share validation
-- block submission
-- payouts
-- pool startup
-- miner connections
-- error logs
-
-If MFLEX-specific behavior is not enabled where required, standard Miningcore behavior may not be sufficient for the Multiflex network.
-
----
-
-## ZANO notes
-
-This fork also contains ZANO-related Miningcore changes.
-
-The ZANO changes are intended to improve compatibility and runtime behavior for ZANO pool operation compared with the upstream base.
-
-Before running ZANO in production, verify:
-
-- daemon RPC configuration
-- wallet RPC configuration
-- pool address
-- coin definition
-- block template handling
-- share validation
-- block submission
-- payout behavior
-
-Useful check:
-
-    grep -RIn "Zano\|ZANO\|zano" src examples || true
-
-The exact production configuration depends on your local ZANO daemon, wallet and pool setup.
+- Nginx
+- Certbot
+- a static WebUI under `/var/www/miningcore-webui` unless overridden
+- reverse proxy from `/api/` to Miningcore
+- Let's Encrypt HTTPS if `WEBUI_ENABLE_HTTPS=true`
 
 ---
 
-## Configuration and installation
+## Public vs home mode
 
-Production configuration files are not included in this repository.
+### `public`
 
-Use your own local `config.json`, or use the Ubuntu 24.04+ bare-metal installer. Docker is optional; Miningcore can run directly under systemd.
+Use for an internet-facing pool.
 
-Bare-metal installer:
+- payment processing enabled
+- higher MFLEX VarDiff defaults
+- Stratum opens on port `3333`
+- Multiflex P2P opens on port `24200`
+- Miningcore API uses WebUI-friendly rate limiting
 
-    sudo ./contrib/install/install-ubuntu-24.04.sh
+Current installer config binds the Miningcore API according to profile/config options. For production, keep direct port `4000` closed and expose API only via Nginx `/api/`.
 
-Non-interactive examples:
+### `home`
 
-    sudo POOL_MODE=home ./contrib/install/install-ubuntu-24.04.sh
-    sudo POOL_MODE=public MFLEX_POOL_ADDRESS=M... ./contrib/install/install-ubuntu-24.04.sh
-    sudo POOL_MODE=public INSTALL_WEBUI=true WEBUI_DOMAIN=test.go-poolmining.com LETSENCRYPT_EMAIL=admin@example.com ./contrib/install/install-ubuntu-24.04.sh
+Use for local/LAN testing.
 
-The installer provides two profiles:
-
-- `home`: localhost API, low starting difficulty, payment processing disabled but SOLO payout scheme preconfigured.
-- `public`: public-facing API bind, higher difficulty, payment processing enabled, SOLO payout scheme, and a higher API rate limit (`MININGCORE_API_RATE_LIMIT`, default `300` requests/second) so the WebUI does not trip the old `10/1s` Miningcore default.
-
-The installer also configures daily log rotation, caps journald growth, keeps pool logs/backups for `POOL_RETENTION_DAYS` days (`30` by default), and enables `aalnase-pool-maintenance.timer` for PostgreSQL `VACUUM (ANALYZE)` plus safe cleanup of old pool temp/build files.
-
-When `INSTALL_WEBUI=true`, provide `WEBUI_DOMAIN` and `LETSENCRYPT_EMAIL` (or answer the prompts) so the installer can prepare Nginx/Certbot packages, open HTTP/HTTPS firewall ports, and later issue the Let's Encrypt certificate for the frontend domain.
-
-MFLEX installs as a SOLO pool by default: the miner that finds a block receives the block reward. This is enforced by the installer even if the source example is copied from a generic PPLNS Miningcore template.
-
-The installer also builds and installs Multiflex Core from:
-
-    https://github.com/Aalnase/multiflexcoin
-
-See the full guide:
-
-    docs/ubuntu-24.04-bare-metal.md
-
-Example local start after a manual build:
-
-    ./build/Miningcore -c config.json
-
-Example Docker start:
-
-    docker run --rm -it \
-      --name aalnase-miningcore \
-      --network host \
-      -v /path/to/config:/config:ro \
-      ghcr.io/aalnase/aalnase-miningcore:v1.0.0-aalnase
-
-The container expects the Miningcore configuration at:
-
-    /config/config.json
+- payment processing disabled by default
+- lower difficulty defaults
+- API localhost-oriented defaults
 
 ---
 
+## Important installer options
 
-## Branch policy
-
-Use only:
-
-    main
-
-The main branch is the active branch for cloning, building and deployment.
+| Variable | Default | Purpose |
+|---|---:|---|
+| `POOL_MODE` | prompted / `home` | `public` or `home` |
+| `BUILD_JOBS` | CPU count | Build parallelism. Use `1` on small VPS. |
+| `INSTALL_WEBUI` | `false` | Set `true` to install Nginx static WebUI. |
+| `WEBUI_DOMAIN` | prompted when WebUI enabled | Public domain for WebUI. |
+| `LETSENCRYPT_EMAIL` | prompted when HTTPS enabled | Let's Encrypt registration/renewal email. |
+| `WEBUI_ENABLE_HTTPS` | `true` | Set `false` only for local/test HTTP. |
+| `WEBUI_ROOT` | `/var/www/miningcore-webui` | Web root for static frontend. |
+| `WEBUI_TEMPLATE` | bundled template | Custom `index.html` template path. |
+| `MININGCORE_POOL_PORT` | `3333` | Public Stratum port. |
+| `MFLEX_P2P_PORT` | `24200` | Multiflex P2P port. |
+| `MININGCORE_API_RATE_LIMIT` | `300` | API requests/second when rate limiting is enabled. |
+| `MFLEX_POOL_ADDRESS` | generated/placeholder depending version | Override pool payout address. |
+| `POOL_RETENTION_DAYS` | `30` | Log/backup retention. |
+| `ALLOW_PUBLIC_API` | `false` | Opens Miningcore API port `4000`; avoid in production. |
 
 ---
 
-## Typical deployment flow
+## Replace the WebUI with your own
 
-Clone:
+The bundled WebUI is static HTML/CSS/JS. You can replace it without changing Miningcore.
 
-    git clone --recurse-submodules -b main https://github.com/Aalnase/aalnase-miningcore.git miningcore
-    cd miningcore
+### Option 1: install with your own template
 
-Build:
+Create your own `index.html` and optionally an `assets/` directory next to it.
 
-    dotnet publish src/Miningcore/Miningcore.csproj \
-      -c Release \
-      -p:UseAppHost=true \
-      -o build
+Supported placeholders in `index.html`:
+
+```text
+__WEBUI_DOMAIN__
+__POOL_ID__
+__STRATUM_PORT__
+```
+
+Example:
+
+```bash
+sudo POOL_MODE=public \
+  INSTALL_WEBUI=true \
+  WEBUI_DOMAIN=pool.example.com \
+  LETSENCRYPT_EMAIL=admin@example.com \
+  WEBUI_TEMPLATE=/root/my-webui/index.html \
+  ./contrib/install/install-ubuntu-24.04.sh
+```
+
+If `/root/my-webui/assets/` exists, the WebUI installer copies it to:
+
+```text
+/var/www/miningcore-webui/assets/
+```
+
+### Option 2: replace files after install
+
+```bash
+sudo rsync -a --delete /path/to/my-webui/ /var/www/miningcore-webui/
+sudo chown -R www-data:www-data /var/www/miningcore-webui
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+Keep same-origin API calls pointed at:
+
+```text
+/api/
+```
+
+Nginx proxies that to Miningcore:
+
+```text
+http://127.0.0.1:4000/api/
+```
+
+Do **not** expose the coin RPC port or wallet RPC from frontend JavaScript.
+
+---
+
+## Docker
+
+### What Docker supports today
+
+The Dockerfile builds and runs **Miningcore only**.
+
+It does not install/configure for you:
+
+- PostgreSQL
+- Multiflex Core daemon
+- MFLEX wallet
+- Nginx WebUI
+- Let's Encrypt
+- systemd units
+- UFW/fail2ban hardening
+
+For a full turnkey MFLEX pool, use the Ubuntu installer instead.
+
+### Build local image
+
+```bash
+docker build -t aalnase-miningcore:mflex .
+```
+
+### Run Miningcore container
+
+You must provide an external `config.json`, PostgreSQL, and a running Multiflex daemon reachable from the container.
+
+Example with host networking:
+
+```bash
+docker run --rm -it \
+  --name aalnase-miningcore \
+  --network host \
+  -v /path/to/config:/config:ro \
+  aalnase-miningcore:mflex
+```
+
+The container expects:
+
+```text
+/config/config.json
+```
+
+### Prebuilt image names
+
+If published for this repo, use GHCR tags under this repository owner/name. Check available packages/tags in GitHub Packages before relying on a tag:
+
+```bash
+docker pull ghcr.io/aalnase/miningcore-ubuntu24-mflex-webui:main
+```
+
+Older docs may mention `ghcr.io/aalnase/aalnase-miningcore`; that image belongs to the older repository name and may not represent this repo's current installer bundle.
+
+### Docker Compose example
+
+A complete Compose stack must include at least:
+
+- PostgreSQL
+- Miningcore
+- Multiflex Core
+- optionally Nginx/WebUI
+
+This repository does not currently ship a maintained turnkey `docker-compose.yml`. If you need a full Docker stack, treat it as an integration project and verify wallet/RPC/networking carefully before production use.
+
+---
+
+## After install: checks
+
+Services:
+
+```bash
+sudo systemctl status multiflexd --no-pager
+sudo systemctl status miningcore --no-pager
+sudo systemctl status nginx --no-pager   # if WebUI installed
+```
+
+Logs:
+
+```bash
+journalctl -u multiflexd -f
+journalctl -u miningcore -f
+```
+
+Miningcore API locally:
+
+```bash
+curl http://127.0.0.1:4000/api/pools | python3 -m json.tool | head -80
+```
+
+Public WebUI/API:
+
+```bash
+curl -I https://pool.example.com/
+curl https://pool.example.com/api/pools | python3 -m json.tool | head -80
+```
+
+Ports/firewall:
+
+```bash
+ss -ltnp
+ufw status verbose
+```
+
+Expected public ports for a WebUI public pool:
+
+```text
+22/tcp    SSH, rate-limited
+80/tcp    HTTP / Let's Encrypt redirect
+443/tcp   HTTPS WebUI
+3333/tcp  Miningcore Stratum
+24200/tcp Multiflex P2P
+```
+
+Keep closed externally:
+
+```text
+26015/tcp Multiflex RPC
+4000/tcp  Miningcore API, unless intentionally opened for a test
+```
+
+---
+
+## Important files
+
+```text
+/opt/miningcore/Miningcore
+/etc/miningcore/config.json
+/var/log/miningcore/
+/var/lib/miningcore/
+
+/opt/multiflexcoin/bin/bitcoind
+/opt/multiflexcoin/bin/bitcoin-cli
+/usr/local/bin/multiflexd
+/usr/local/bin/multiflex-cli
+/etc/multiflexcoin/multiflex.conf
+/var/lib/multiflexcoin/
+
+/var/www/miningcore-webui/
+/etc/nginx/sites-available/miningcore-webui
+/etc/letsencrypt/live/<domain>/
+```
+
+---
+
+## Updating an installed server
+
+From the checkout:
+
+```bash
+cd miningcore-ubuntu24-mflex-webui
+git pull
+sudo BUILD_JOBS=1 ./contrib/install/install-ubuntu-24.04.sh
+```
+
+The installer creates backups of existing generated configs before rewriting them.
+
+If a branch was force-pushed and `git pull` complains about divergence:
+
+```bash
+git fetch origin
+git reset --hard origin/main
+```
+
+Only do this in a clean checkout with no local changes you need to keep.
+
+---
+
+## Troubleshooting
+
+### `createdb.sql: Permission denied`
+
+If you cloned under `/root` and the installer tries to load SQL as the `postgres` user, `postgres` may not be able to traverse `/root`.
+
+Workarounds:
+
+- clone into `/opt/src` or `/usr/local/src`, or
+- update to a version of the installer that pipes the SQL file into `psql`, or
+- manually run the installer from a path readable/traversable by `postgres`.
+
+### `g++: fatal error: Killed signal terminated program cc1plus`
+
+This is almost always RAM/OOM during native compilation.
+
+Fix:
+
+```bash
+sudo BUILD_JOBS=1 ./contrib/install/install-ubuntu-24.04.sh
+```
+
+Add swap on very small VPS systems.
+
+### Qt is being built
+
+A headless server should not build Qt. The installer's Multiflex depends step should use:
+
+```bash
+NO_QT=1 NO_USDT=1
+```
+
+If you see Qt configure/build output, update the repository and remove stale depends build directories:
+
+```bash
+git pull
+rm -rf /usr/local/src/multiflexcoin/depends/work \
+       /usr/local/src/multiflexcoin/depends/x86_64-pc-linux-gnu
+sudo BUILD_JOBS=1 ./contrib/install/install-ubuntu-24.04.sh
+```
+
+### Let's Encrypt fails
 
 Check:
 
-    test -x build/Miningcore && echo "Miningcore OK"
-    ls -lh build/libxelishashv3.so
+```bash
+getent ahostsv4 pool.example.com
+curl -I http://pool.example.com/
+ufw status verbose
+```
 
-Run with your local config:
+The domain must point to this server, and ports `80`/`443` must be reachable.
 
-    ./build/Miningcore -c config.json
+### WebUI loads but API fails
+
+Check local Miningcore API:
+
+```bash
+curl http://127.0.0.1:4000/api/pools
+```
+
+Check Nginx config:
+
+```bash
+sudo nginx -t
+sudo journalctl -u nginx -n 80 --no-pager
+```
+
+---
+
+## Development build only
+
+Manual Miningcore build:
+
+```bash
+dotnet publish src/Miningcore/Miningcore.csproj \
+  -c Release \
+  -p:UseAppHost=true \
+  -o build
+```
+
+Check output:
+
+```bash
+test -x build/Miningcore && echo "Miningcore OK"
+ls -lh build/libxelishashv3.so
+```
+
+Run manually with your own config:
+
+```bash
+./build/Miningcore -c config.json
+```
 
 ---
 
-## Docker image
-
-A prebuilt Docker image is available from GitHub Container Registry:
-
-    ghcr.io/aalnase/aalnase-miningcore:main
-    ghcr.io/aalnase/aalnase-miningcore:v1.0.0-aalnase
-
-Pull the latest main image:
-
-    docker pull ghcr.io/aalnase/aalnase-miningcore:main
-
-Pull the fixed version tag:
-
-    docker pull ghcr.io/aalnase/aalnase-miningcore:v1.0.0-aalnase
-
-Example run with host networking and an external config directory:
-
-    docker run --rm -it \
-      --name aalnase-miningcore \
-      --network host \
-      -v /path/to/config:/config:ro \
-      ghcr.io/aalnase/aalnase-miningcore:v1.0.0-aalnase
-
-The container expects the Miningcore configuration at:
-
-    /config/config.json
-
-For production, keep config.json outside the repository and mount it into the container.
-
----
 ## Legacy Lyra2 algorithms
 
-`Lyra2REv2` and `Lyra2REv3` are intentionally unsupported in this fork. The old example entries in `coins.json` remain untouched because that file is used as a broad reference/template, but operators should not enable Monacoin or Verge-Lyra pools unless Lyra2 support is explicitly restored and verified against canonical network vectors.
+`Lyra2REv2` and `Lyra2REv3` are intentionally unsupported in this fork. Old example entries in `coins.json` remain because that file is a broad reference/template. Do not enable Monacoin or Verge-Lyra pools unless Lyra2 support is explicitly restored and verified against canonical network vectors.
 
 ---
 
 ## Disclaimer
 
-This is a custom Miningcore fork for selected coin integrations.
-
-Before using it in production, always test your daemon, wallet, pool configuration, native libraries, block submission and payout behavior in a controlled environment.
-
----
+This is a custom Miningcore/MFLEX stack. Before production use, verify daemon sync, wallet ownership of the pool payout address, Miningcore startup, Stratum mining, block submission, database writes, and payout behavior in a controlled environment.
