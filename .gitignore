@@ -218,6 +218,8 @@ fabric.properties
 build/
 build.new/
 build.prev*/
+__pycache__/
+*.py[cod]
 *.bak
 *.log
 *.tar.gz
@@ -242,6 +244,9 @@ dag-zano/
 # Backups and dumps
 mbck/
 *.sql
+!src/Miningcore/Persistence/Postgres/Scripts/add_auxpow_candidates.sql
+!src/Miningcore/Persistence/Postgres/Scripts/add_payout_outbox_identity.sql
+!src/Miningcore/Persistence/Postgres/Scripts/add_payout_outbox_reconciliation_audit.sql
 *.dump
 
 # Runtime/build artifacts
@@ -273,6 +278,9 @@ dag-zano/
 # Backups and dumps
 mbck/
 *.sql
+!src/Miningcore/Persistence/Postgres/Scripts/add_auxpow_candidates.sql
+!src/Miningcore/Persistence/Postgres/Scripts/add_payout_outbox_identity.sql
+!src/Miningcore/Persistence/Postgres/Scripts/add_payout_outbox_reconciliation_audit.sql
 *.dump
 
 # Native build outputs

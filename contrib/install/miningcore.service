@@ -1,5 +1,6 @@
 [Unit]
 Description=Aalnase Miningcore Pool Server
+ConditionPathExists=!/var/lib/aalnase-pool-installer/transaction
 After=network-online.target postgresql.service multiflexd.service
 Wants=network-online.target
 Requires=postgresql.service

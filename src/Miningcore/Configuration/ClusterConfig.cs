@@ -285,6 +285,14 @@ public partial class BitcoinTemplate : CoinTemplate
     public bool HasMWEB { get; set; }
 
     /// <summary>
+    /// DigiDollar-aware DigiByte mining. When enabled, getblocktemplate requests
+    /// include the digidollar-oracle rule and coinbase serialization preserves
+    /// default_oracle_commitment as a zero-value output.
+    /// </summary>
+    [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public bool Digidollar { get; set; }
+
+    /// <summary>
     /// Bech32Prefix of a valid address
     /// </summary>
     public string BechPrefix { get; set; }
@@ -1020,12 +1028,19 @@ public class TcpProxyProtocolConfig
     public string[] ProxyAddresses { get; set; }
 }
 
+public class StratumConnectionRateLimitConfig
+{
+    public int WindowSeconds { get; set; }
+    public int MaxConnectionsPerIp { get; set; }
+}
+
 public class PoolEndpoint
 {
     public string ListenAddress { get; set; }
     public string Name { get; set; }
     public double Difficulty { get; set; }
     public TcpProxyProtocolConfig TcpProxyProtocol { get; set; }
+    public StratumConnectionRateLimitConfig ConnectionRateLimit { get; set; }
     public VarDiffConfig VarDiff { get; set; }
 
     /// <summary>
@@ -1083,6 +1098,35 @@ public partial class VarDiffConfig
     /// Allow submission frequency to diverge this much (%) from target time without triggering a retarget
     /// </summary>
     public double VariancePercent { get; set; }
+
+    /// <summary>
+    /// Consecutive valid share intervals required before an emergency upward
+    /// retarget may bypass the regular retarget window.
+    /// </summary>
+    public int? FastRetargetShares { get; set; }
+
+    /// <summary>
+    /// Emergency threshold as a multiple of the target share rate.
+    /// Only active while VarDiff is enabled for the connection.
+    /// </summary>
+    public double? FastRetargetShareRateMultiplier { get; set; }
+}
+
+public class PoolMiningProfileConfig
+{
+    public bool Enabled { get; set; }
+    public string PublicHost { get; set; }
+    public string Algorithm { get; set; }
+    public string HashrateUnit { get; set; }
+    public double HashrateUnitScale { get; set; }
+    public double DifficultyFactor { get; set; }
+    public double ExpectedSharesPerSecond { get; set; }
+    public double ShareInterval { get; set; }
+    public double HighEndThreshold { get; set; }
+    public double ExpertMinimumSharesPerSecond { get; set; } = 0.09;
+    public double ExpertMaximumSharesPerSecond { get; set; } = 0.12;
+    public int ExpertMinimumObservationSeconds { get; set; } = 1800;
+    public int ExpertMinimumAcceptedShares { get; set; } = 180;
 }
 
 public enum BanManagerKind
@@ -1123,7 +1167,112 @@ public partial class PoolShareBasedBanningConfig
 
 public partial class PoolPaymentProcessingConfig
 {
-    public bool Enabled { get; set; }
+    private bool enabled;
+    private long enableGeneration;
+    private string enableGenerationId = NewGenerationId();
+    private readonly object executionSync = new();
+    private readonly object mutationSync = new();
+    private int activeExecutions;
+
+    public bool Enabled
+    {
+        get => System.Threading.Volatile.Read(ref enabled);
+        set
+        {
+            lock(mutationSync)
+            {
+                lock(executionSync)
+                {
+                    if(enabled == value)
+                        return;
+
+                    enableGeneration++;
+                    enableGenerationId = NewGenerationId();
+                    System.Threading.Volatile.Write(ref enabled, value);
+
+                    while(!value && activeExecutions > 0)
+                        System.Threading.Monitor.Wait(executionSync);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Captures the current enabled epoch. Work carries this value from before
+    /// reading mutable accounting state to its eventual side-effect lease.
+    /// </summary>
+    public bool TryCaptureExecutionGeneration(out long generation)
+    {
+        return TryCaptureExecutionGeneration(out generation, out _);
+    }
+
+    public bool TryCaptureExecutionGeneration(out long generation, out string generationId)
+    {
+        lock(executionSync)
+        {
+            generation = enableGeneration;
+            generationId = enableGenerationId;
+            return System.Threading.Volatile.Read(ref enabled);
+        }
+    }
+
+    public bool TryGetExecutionGenerationId(long expectedGeneration, out string generationId)
+    {
+        lock(executionSync)
+        {
+            generationId = enableGenerationId;
+            return System.Threading.Volatile.Read(ref enabled) && enableGeneration == expectedGeneration;
+        }
+    }
+
+    private static string NewGenerationId() => Convert.ToHexStringLower(
+        System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+
+    /// <summary>
+    /// Atomically authorizes one accounting or wallet side-effect boundary.
+    /// Disabling publishes false before waiting for authorized work to drain,
+    /// so no later operation can enter after the disabling call returns.
+    /// </summary>
+    public bool TryAcquireExecutionLease(long expectedGeneration, out System.IDisposable lease)
+    {
+        lock(executionSync)
+        {
+            if(!System.Threading.Volatile.Read(ref enabled) || enableGeneration != expectedGeneration)
+            {
+                lease = null;
+                return false;
+            }
+
+            activeExecutions++;
+        }
+
+        lease = new ExecutionLease(this);
+        return true;
+    }
+
+    private void ReleaseExecutionLease()
+    {
+        lock(executionSync)
+        {
+            if(activeExecutions <= 0)
+                throw new InvalidOperationException("Payment-processing execution lease underflow");
+
+            activeExecutions--;
+            if(activeExecutions == 0)
+                System.Threading.Monitor.PulseAll(executionSync);
+        }
+    }
+
+    private sealed class ExecutionLease(PoolPaymentProcessingConfig owner) : System.IDisposable
+    {
+        private PoolPaymentProcessingConfig owner = owner;
+
+        public void Dispose()
+        {
+            System.Threading.Interlocked.Exchange(ref owner, null)?.ReleaseExecutionLease();
+        }
+    }
+
     public decimal MinimumPayment { get; set; } // in pool-base-currency (ie. Bitcoin, not Satoshis)
     public PayoutScheme PayoutScheme { get; set; }
     public JToken PayoutSchemeConfig { get; set; }
@@ -1343,6 +1492,11 @@ public partial class PoolConfig
 
     [Required]
     public Dictionary<int, PoolEndpoint> Ports { get; set; }
+
+    /// <summary>
+    /// Public generator metadata. Listener port numbers remain sourced from Ports.
+    /// </summary>
+    public PoolMiningProfileConfig MiningProfile { get; set; }
 
     [Required]
     public DaemonEndpointConfig[] Daemons { get; set; }

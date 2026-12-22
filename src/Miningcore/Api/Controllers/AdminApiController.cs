@@ -1,5 +1,7 @@
 using Autofac;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Mvc;
+using Miningcore.Blockchain.Bitcoin.Configuration;
 using Miningcore.Extensions;
 using Miningcore.Mining;
 using Miningcore.Persistence.Repositories;
@@ -13,8 +15,11 @@ namespace Miningcore.Api.Controllers;
 
 [Route("api/admin")]
 [ApiController]
+[AutoValidateAntiforgeryToken]
 public class AdminApiController : ApiControllerBase
 {
+    public const string AntiforgeryCookieName = "Miningcore-Antiforgery";
+
     public AdminApiController(IComponentContext ctx) : base(ctx)
     {
         gcStats = ctx.Resolve<Responses.AdminGcStats>();
@@ -22,12 +27,16 @@ public class AdminApiController : ApiControllerBase
         pools = ctx.Resolve<ConcurrentDictionary<string, IMiningPool>>();
         paymentsRepo = ctx.Resolve<IPaymentRepository>();
         balanceRepo = ctx.Resolve<IBalanceRepository>();
+        antiforgery = ctx.Resolve<IAntiforgery>();
+        fbRuntimeActivation = ctx.Resolve<FbRuntimeActivationState>();
     }
 
     private readonly IPaymentRepository paymentsRepo;
     private readonly IBalanceRepository balanceRepo;
     private readonly IMinerRepository minerRepo;
     private readonly ConcurrentDictionary<string, IMiningPool> pools;
+    private readonly IAntiforgery antiforgery;
+    private readonly FbRuntimeActivationState fbRuntimeActivation;
 
     private readonly Responses.AdminGcStats gcStats;
 
@@ -35,7 +44,17 @@ public class AdminApiController : ApiControllerBase
 
     #region Actions
 
-    [HttpGet("logging/level/{level}")]
+    [HttpGet("antiforgery/token")]
+    public ActionResult<AntiforgeryTokenBootstrap> GetAntiforgeryToken()
+    {
+        var tokens = antiforgery.GetTokens(HttpContext);
+        if(string.IsNullOrEmpty(tokens.CookieToken) || string.IsNullOrEmpty(tokens.RequestToken))
+            throw new InvalidOperationException("Could not create antiforgery bootstrap tokens");
+
+        return new AntiforgeryTokenBootstrap(AntiforgeryCookieName, tokens.CookieToken, tokens.RequestToken);
+    }
+
+    [HttpPost("logging/level/{level}")]
     public ActionResult<string> SetLoggingLevel(string level)
     {
         if (string.IsNullOrEmpty(level))
@@ -75,17 +94,26 @@ public class AdminApiController : ApiControllerBase
         return "Ok";
     }
 
-    [HttpGet("payment/processing/enable")]
+    [HttpPost("payment/processing/enable")]
     public ActionResult<string> EnablePoolsPaymentProcessing()
     {
-        var poolIdsUpdated = new List<string>();
-        foreach(var pool in pools.Values)
-        {
-            if(!pool.Config.Enabled)
-                continue;
+        EnsureGlobalPaymentProcessingEnabled();
 
-            poolIdsUpdated.Add(pool.Config.Id);
-            pool.Config.PaymentProcessing.Enabled = true;
+        var poolConfigs = pools.Values
+            .Where(x => x.Config.Enabled)
+            .Select(x => x.Config)
+            .ToArray();
+
+        // Validate the complete target set before mutating any runtime state. This
+        // preserves the startup payout-safety invariant and avoids partial enablement.
+        foreach(var poolConfig in poolConfigs)
+            BitcoinPaymentProcessingSafety.ValidateEnabled(poolConfig);
+
+        var poolIdsUpdated = new List<string>();
+        foreach(var poolConfig in poolConfigs)
+        {
+            poolIdsUpdated.Add(poolConfig.Id);
+            poolConfig.PaymentProcessing.Enabled = true;
         }
 
         // Join the poolIdsUpdated into CSV string
@@ -95,7 +123,7 @@ public class AdminApiController : ApiControllerBase
         return poolIdsCsv;
     }
 
-    [HttpGet("payment/processing/disable")]
+    [HttpPost("payment/processing/disable")]
     public ActionResult<string> DisablePoolsPaymentProcessing()
     {
         var poolIdsUpdated = new List<string>();
@@ -115,7 +143,7 @@ public class AdminApiController : ApiControllerBase
         return poolIdsCsv;
     }
 
-    [HttpGet("payment/processing/{poolId}/enable")]
+    [HttpPost("payment/processing/{poolId}/enable")]
     public ActionResult<string> EnablePoolPaymentProcessing(string poolId)
     {
         if (string.IsNullOrEmpty(poolId))
@@ -125,12 +153,22 @@ public class AdminApiController : ApiControllerBase
         if(poolInstance == null)
             return "-1";
 
+        EnsureGlobalPaymentProcessingEnabled();
+        BitcoinPaymentProcessingSafety.ValidateEnabled(poolInstance.Config);
         poolInstance.Config.PaymentProcessing.Enabled = true;
         logger.Info(()=> $"Enabled payment processing for pool {poolId}");
         return "Ok";
     }
 
-    [HttpGet("payment/processing/{poolId}/disable")]
+    private void EnsureGlobalPaymentProcessingEnabled()
+    {
+        if(clusterConfig.PaymentProcessing?.Enabled != true)
+            throw new ApiException(
+                "Cluster payment processing is disabled; enable it in configuration and restart before enabling pool payouts",
+                HttpStatusCode.Conflict);
+    }
+
+    [HttpPost("payment/processing/{poolId}/disable")]
     public ActionResult<string> DisablePoolPaymentProcessing(string poolId)
     {
         if (string.IsNullOrEmpty(poolId))
@@ -143,6 +181,30 @@ public class AdminApiController : ApiControllerBase
         poolInstance.Config.PaymentProcessing.Enabled = false;
         logger.Info(()=> $"Disabled payment processing for pool {poolId}");
         return "Ok";
+    }
+
+    [HttpPost("upgrade/activate-committed-config")]
+    public ActionResult<FinalUpgradeActivationResult> ActivateCommittedUpgradeConfiguration(
+        [FromBody] CommittedUpgradeActivationRequest request)
+    {
+        if(request == null)
+            throw new ApiException("Missing committed configuration digest", HttpStatusCode.BadRequest);
+
+        try
+        {
+            var result = FinalUpgradeRuntimeActivator.Apply(clusterConfig, fbRuntimeActivation,
+                request.ConfigSha256);
+            logger.Info(() => $"Activated committed upgrade payout configuration {result.ConfigSha256}");
+            return result;
+        }
+        catch(ArgumentException ex)
+        {
+            throw new ApiException(ex.Message, HttpStatusCode.BadRequest);
+        }
+        catch(InvalidOperationException ex)
+        {
+            throw new ApiException(ex.Message, HttpStatusCode.Conflict);
+        }
     }
 
     [HttpGet("stats/gc")]
@@ -221,3 +283,10 @@ public class AdminApiController : ApiControllerBase
 
     #endregion // Actions
 }
+
+public sealed class CommittedUpgradeActivationRequest
+{
+    public string ConfigSha256 { get; set; }
+}
+
+public sealed record AntiforgeryTokenBootstrap(string CookieName, string CookieToken, string RequestToken);

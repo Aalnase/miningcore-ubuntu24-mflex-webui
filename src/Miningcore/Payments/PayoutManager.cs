@@ -4,7 +4,9 @@ using System.Reactive.Disposables;
 using System.Reactive.Linq;
 using Autofac;
 using Autofac.Features.Metadata;
+using Dapper;
 using Microsoft.Extensions.Hosting;
+using Miningcore.Blockchain.Bitcoin.Configuration;
 using Miningcore.Configuration;
 using Miningcore.Extensions;
 using Miningcore.Messaging;
@@ -68,7 +70,7 @@ public class PayoutManager : BackgroundService
     private static readonly TimeSpan initialRunDelay = TimeSpan.FromSeconds(15);
 #endif
 
-    private void AttachPool(IMiningPool pool)
+    internal void AttachPool(IMiningPool pool)
     {
         pools.TryAdd(pool.Config.Id, pool);
     }
@@ -79,17 +81,50 @@ public class PayoutManager : BackgroundService
             AttachPool(notification.Pool);
     }
 
-    private async Task ProcessPoolsAsync(CancellationToken ct)
+    internal async Task<(bool Completed, string[] ObservedPoolIds)> ProcessPoolsAsync(CancellationToken ct)
     {
-        foreach(var pool in pools.Values.ToArray().Where(x => x.Config.Enabled && x.Config.PaymentProcessing.Enabled))
+        var expectedPoolIds = GetEnabledPoolIds();
+        var poolSnapshot = pools.Values.ToArray();
+        var observedPoolIds = new List<string>();
+        var completed = true;
+
+        foreach(var pool in poolSnapshot)
         {
             var poolConfig = pool.Config;
-
-            logger.Info(() => $"Processing payments for pool {poolConfig.Id}");
+            var poolId = poolConfig?.Id ?? "(unknown)";
 
             try
             {
-                var family = HandleFamilyOverride(poolConfig.Template.Family, poolConfig);
+                if(poolConfig?.Enabled != true)
+                    continue;
+
+                if(poolConfig.PaymentProcessing == null)
+                {
+                    completed = false;
+                    continue;
+                }
+
+                if(poolConfig.PaymentProcessing.Enabled != true)
+                {
+                    observedPoolIds.Add(poolConfig.Id);
+                    continue;
+                }
+
+                if(!poolConfig.PaymentProcessing.TryCaptureExecutionGeneration(out var paymentGeneration))
+                {
+                    completed = false;
+                    continue;
+                }
+
+                logger.Info(() => $"Processing payments for pool {poolId}");
+
+                // Runtime configuration is mutable through the Admin API. Independently
+                // fail closed at the durable side-effect boundary even if another caller
+                // bypasses the controller's enable-time validation. Resolve the handler
+                // family once, then validate and dispatch that immutable decision so a
+                // concurrent template mutation cannot switch to a legacy payout handler.
+                var family = BitcoinPaymentProcessingSafety.ResolvePayoutHandlerFamily(poolConfig.Template);
+                BitcoinPaymentProcessingSafety.ValidateEnabled(poolConfig, family);
 
                 // resolve payout handler
                 var handlerImpl = ctx.Resolve<IEnumerable<Meta<Lazy<IPayoutHandler, CoinFamilyAttribute>>>>()
@@ -101,56 +136,109 @@ public class PayoutManager : BackgroundService
                 // resolve payout scheme
                 var scheme = ctx.ResolveKeyed<IPayoutScheme>(poolConfig.PaymentProcessing.PayoutScheme);
 
-                await UpdatePoolBalancesAsync(pool, poolConfig, handler, scheme, ct);
-                await PayoutPoolBalancesAsync(pool, poolConfig, handler, ct);
+                if(poolConfig.PaymentProcessing?.Enabled != true)
+                {
+                    completed = false;
+                    continue;
+                }
+
+                await UpdatePoolBalancesAsync(pool, poolConfig, handler, scheme, paymentGeneration, ct);
+
+                if(poolConfig.PaymentProcessing?.Enabled != true)
+                {
+                    completed = false;
+                    continue;
+                }
+
+                await PayoutPoolBalancesAsync(pool, poolConfig, handler, paymentGeneration, ct);
+
+                if(!poolConfig.PaymentProcessing.TryAcquireExecutionLease(paymentGeneration, out var completionLease))
+                {
+                    completed = false;
+                    continue;
+                }
+
+                using(completionLease)
+                    observedPoolIds.Add(poolConfig.Id);
             }
 
             catch(InvalidOperationException ex)
             {
-                logger.Error(ex.InnerException ?? ex, () => $"[{poolConfig.Id}] Payment processing failed");
+                completed = false;
+                logger.Error(ex.InnerException ?? ex, () => $"[{poolId}] Payment processing failed");
             }
 
             catch(AggregateException ex)
             {
+                completed = false;
                 switch(ex.InnerException)
                 {
                     case HttpRequestException httpEx:
-                        logger.Error(() => $"[{poolConfig.Id}] Payment processing failed: {httpEx.Message}");
+                        logger.Error(() => $"[{poolId}] Payment processing failed: {httpEx.Message}");
                         break;
 
                     default:
-                        logger.Error(ex.InnerException, () => $"[{poolConfig.Id}] Payment processing failed");
+                        logger.Error(ex.InnerException, () => $"[{poolId}] Payment processing failed");
                         break;
                 }
             }
 
             catch(Exception ex)
             {
-                logger.Error(ex, () => $"[{poolConfig.Id}] Payment processing failed");
+                completed = false;
+                logger.Error(ex, () => $"[{poolId}] Payment processing failed");
             }
         }
+
+        var observed = observedPoolIds
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(x => x, StringComparer.Ordinal)
+            .ToArray();
+        var currentExpectedPoolIds = GetEnabledPoolIds();
+
+        // Pool instances are attached only after reaching Online. Never publish a
+        // completed worker cycle unless every configured enabled pool participated.
+        // Re-reading the configured set also fences concurrent enable/disable changes.
+        completed = completed &&
+            expectedPoolIds.SequenceEqual(currentExpectedPoolIds, StringComparer.Ordinal) &&
+            expectedPoolIds.SequenceEqual(observed, StringComparer.Ordinal);
+
+        return (completed, observed);
     }
 
-    private static CoinFamily HandleFamilyOverride(CoinFamily family, PoolConfig pool)
+    private string[] GetEnabledPoolIds() => (clusterConfig.Pools ?? [])
+        .Where(x => x?.Enabled == true && !string.IsNullOrWhiteSpace(x.Id))
+        .Select(x => x.Id)
+        .Distinct(StringComparer.Ordinal)
+        .OrderBy(x => x, StringComparer.Ordinal)
+        .ToArray();
+
+    private async Task<long> StartPayoutCycleAsync(CancellationToken ct)
     {
-        switch(family)
-        {
-            case CoinFamily.Equihash:
-                var equihashTemplate = pool.Template.As<EquihashCoinTemplate>();
-
-                if(equihashTemplate.UseBitcoinPayoutHandler)
-                    return CoinFamily.Bitcoin;
-
-                break;
-
-            case CoinFamily.Progpow:
-                return CoinFamily.Bitcoin;
-        }
-
-        return family;
+        const string query = @"UPDATE payout_worker_cycles
+            SET cycleid = cycleid + 1, started = now(), completed = NULL, observedpoolids = NULL
+            WHERE singleton = 1
+            RETURNING cycleid";
+        var cycleId = await cf.Run(con => con.ExecuteScalarAsync<long>(
+            new CommandDefinition(query, cancellationToken: ct)));
+        if(cycleId <= 0)
+            throw new InvalidOperationException("Could not durably start payout worker cycle");
+        return cycleId;
     }
 
-    private async Task UpdatePoolBalancesAsync(IMiningPool pool, PoolConfig poolConfig, IPayoutHandler handler, IPayoutScheme scheme, CancellationToken ct)
+    private async Task CompletePayoutCycleAsync(long cycleId, string[] observedPoolIds, CancellationToken ct)
+    {
+        const string query = @"UPDATE payout_worker_cycles
+            SET completed = now(), observedpoolids = @observedPoolIds
+            WHERE singleton = 1 AND cycleid = @cycleId AND completed IS NULL";
+        var changed = await cf.Run(con => con.ExecuteAsync(
+            new CommandDefinition(query, new { cycleId, observedPoolIds }, cancellationToken: ct)));
+        if(changed != 1)
+            throw new InvalidOperationException("Could not durably complete payout worker cycle");
+    }
+
+    private async Task UpdatePoolBalancesAsync(IMiningPool pool, PoolConfig poolConfig, IPayoutHandler handler,
+        IPayoutScheme scheme, long paymentGeneration, CancellationToken ct)
     {
         // get pending blockRepo for pool
         var pendingBlocks = await cf.Run(con => blockRepo.GetPendingBlocksForPoolAsync(con, poolConfig.Id));
@@ -162,33 +250,43 @@ public class PayoutManager : BackgroundService
         {
             foreach(var block in updatedBlocks.OrderBy(x => x.Created))
             {
+                if(poolConfig.PaymentProcessing?.Enabled != true)
+                    return;
+
+                if(!poolConfig.Enabled ||
+                    !poolConfig.PaymentProcessing.TryAcquireExecutionLease(paymentGeneration, out var lease))
+                    return;
+
                 logger.Info(() => $"Processing payments for pool {poolConfig.Id}, block {block.BlockHeight}");
 
-                await cf.RunTx(async (con, tx) =>
+                using(lease)
                 {
-                    if(!block.Effort.HasValue)  // fill block effort if empty
-                        await CalculateBlockEffortAsync(pool, poolConfig, block, handler, ct);
-
-                    if(!block.MinerEffort.HasValue)  // fill block miner effort if empty
-                        await CalculateMinerEffortAsync(pool, poolConfig, block, handler, ct);
-
-                    switch(block.Status)
+                    await cf.RunTx(async (con, tx) =>
                     {
-                        case BlockStatus.Confirmed:
-                            // blockchains that do not support block-reward payments via coinbase Tx
-                            // must generate balance records for all reward recipients instead
-                            var blockReward = await handler.UpdateBlockRewardBalancesAsync(con, tx, pool, block, ct);
+                        if(!block.Effort.HasValue)  // fill block effort if empty
+                            await CalculateBlockEffortAsync(pool, poolConfig, block, handler, ct);
 
-                            await scheme.UpdateBalancesAsync(con, tx, pool, handler, block, blockReward, ct);
-                            await blockRepo.UpdateBlockAsync(con, tx, block);
-                            break;
+                        if(!block.MinerEffort.HasValue)  // fill block miner effort if empty
+                            await CalculateMinerEffortAsync(pool, poolConfig, block, handler, ct);
 
-                        case BlockStatus.Orphaned:
-                        case BlockStatus.Pending:
-                            await blockRepo.UpdateBlockAsync(con, tx, block);
-                            break;
-                    }
-                });
+                        switch(block.Status)
+                        {
+                            case BlockStatus.Confirmed:
+                                // blockchains that do not support block-reward payments via coinbase Tx
+                                // must generate balance records for all reward recipients instead
+                                var blockReward = await handler.UpdateBlockRewardBalancesAsync(con, tx, pool, block, ct);
+
+                                await scheme.UpdateBalancesAsync(con, tx, pool, handler, block, blockReward, ct);
+                                await blockRepo.UpdateBlockAsync(con, tx, block);
+                                break;
+
+                            case BlockStatus.Orphaned:
+                            case BlockStatus.Pending:
+                                await blockRepo.UpdateBlockAsync(con, tx, block);
+                                break;
+                        }
+                    });
+                }
             }
         }
 
@@ -196,7 +294,8 @@ public class PayoutManager : BackgroundService
             logger.Info(() => $"No updated blocks for pool {poolConfig.Id}");
     }
 
-    private async Task PayoutPoolBalancesAsync(IMiningPool pool, PoolConfig config, IPayoutHandler handler, CancellationToken ct)
+    private async Task PayoutPoolBalancesAsync(IMiningPool pool, PoolConfig config, IPayoutHandler handler,
+        long paymentGeneration, CancellationToken ct)
     {
         var poolBalancesOverMinimum = await cf.Run(con =>
             balanceRepo.GetPoolBalancesOverThresholdAsync(con, config.Id, config.PaymentProcessing.MinimumPayment));
@@ -205,7 +304,18 @@ public class PayoutManager : BackgroundService
         {
             try
             {
-                await handler.PayoutAsync(pool, poolBalancesOverMinimum, ct);
+                // Entering PayoutAsync authorizes one durable outbox attempt. A
+                // concurrent disable drains that already-authorized attempt but
+                // the outer boundary prevents every later payout.
+                if(config.PaymentProcessing?.Enabled != true)
+                    return;
+
+                if(!config.Enabled ||
+                    !config.PaymentProcessing.TryAcquireExecutionLease(paymentGeneration, out var lease))
+                    return;
+
+                using(lease)
+                    await handler.PayoutAsync(pool, poolBalancesOverMinimum, ct);
             }
 
             catch(Exception ex)
@@ -295,7 +405,12 @@ public class PayoutManager : BackgroundService
             {
                 try
                 {
-                    await ProcessPoolsAsync(ct);
+                    var cycleId = await StartPayoutCycleAsync(ct);
+                    var (completed, observedPoolIds) = await ProcessPoolsAsync(ct);
+                    if(completed)
+                        await CompletePayoutCycleAsync(cycleId, observedPoolIds, ct);
+                    else
+                        logger.Warn(() => $"Payout cycle {cycleId} remains incomplete because an enabled pool failed");
                 }
 
                 catch(OperationCanceledException)

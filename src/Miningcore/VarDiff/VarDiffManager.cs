@@ -44,13 +44,20 @@ public static class VarDiffManager
                 var tMin = options.TargetTime - variance;
                 var tMax = options.TargetTime + variance;
 
-                if(ts - ctx.LastRetarget < options.RetargetTime || avg >= tMin && avg <= tMax)
+                var emergencyUpwardRetarget = options.FastRetargetShares.HasValue &&
+                    options.FastRetargetShareRateMultiplier.HasValue &&
+                    ctx.TimeBuffer.Size + 1 >= options.FastRetargetShares.Value &&
+                    avg < options.TargetTime / options.FastRetargetShareRateMultiplier.Value;
+
+                if(!emergencyUpwardRetarget &&
+                    (ts - ctx.LastRetarget < options.RetargetTime || avg >= tMin && avg <= tMax))
                     return null;
 
                 // Possible New Diff
                 var newDiff = difficulty * options.TargetTime / avg;
 
-                if(TryApplyNewDiff(ref newDiff, difficulty, minDiff, maxDiff, ts, ctx, options, clock))
+                if(TryApplyNewDiff(ref newDiff, difficulty, minDiff, maxDiff, ts, ctx, options, clock,
+                    emergencyUpwardRetarget))
                     return newDiff;
             }
 
@@ -109,7 +116,7 @@ public static class VarDiffManager
             // Possible New Diff
             var newDiff = difficulty * options.TargetTime / avg;
 
-            if(TryApplyNewDiff(ref newDiff, difficulty, minDiff, maxDiff, ts, ctx, options, clock))
+            if(TryApplyNewDiff(ref newDiff, difficulty, minDiff, maxDiff, ts, ctx, options, clock, false))
                 return newDiff;
         }
 
@@ -125,10 +132,10 @@ public static class VarDiffManager
     /// Assumes to be called with lock held
     /// </summary>
     private static bool TryApplyNewDiff(ref double newDiff, double oldDiff, double minDiff, double maxDiff, double ts,
-        VarDiffContext ctx, VarDiffConfig options, IMasterClock clock)
+        VarDiffContext ctx, VarDiffConfig options, IMasterClock clock, bool ignoreMaxDelta)
     {
         // Max delta
-        if(options.MaxDelta is > 0)
+        if(!ignoreMaxDelta && options.MaxDelta is > 0)
         {
             var delta = Math.Abs(newDiff - oldDiff);
 

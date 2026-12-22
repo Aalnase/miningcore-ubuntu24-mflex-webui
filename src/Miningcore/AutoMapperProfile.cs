@@ -52,6 +52,7 @@ public class AutoMapperProfile : Profile
 
         CreateMap<PoolConfig, Api.Responses.PoolInfo>()
             .ForMember(dest => dest.Coin, opt => opt.MapFrom(src => src.Template));
+        CreateMap<PoolEndpoint, Api.Responses.ApiPoolEndpoint>();
 
         CreateMap<PoolStats, Api.Responses.PoolInfo>();
         CreateMap<PoolStats, Api.Responses.AggregatedPoolStats>();

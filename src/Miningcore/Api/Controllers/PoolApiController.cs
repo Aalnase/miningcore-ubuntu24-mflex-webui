@@ -190,6 +190,17 @@ public class PoolApiController : ApiControllerBase
         return BuildPoolLiveStats(poolId);
     }
 
+    [HttpGet("{poolId}/mining-profile")]
+    public ActionResult<Mining.PublicMiningConnectionProfile> GetMiningProfile(string poolId)
+    {
+        var pool = GetPool(poolId);
+
+        if(pool.MiningProfile?.Enabled != true)
+            throw new ApiException($"Mining generator profile is not enabled for pool {poolId}", HttpStatusCode.NotFound);
+
+        return Mining.MiningConnectionProfilePolicy.CreatePublicProfile(pool);
+    }
+
     [HttpGet("{poolId}/connections")]
     public ActionResult<Responses.PoolConnectionsResponse> GetPoolConnections(string poolId)
     {
@@ -947,19 +958,52 @@ public class PoolApiController : ApiControllerBase
 
         var workers = connections
             .GroupBy(x => x.Worker ?? string.Empty)
-            .ToDictionary(g => g.Key, g => new Responses.WorkerLiveStats
-            {
-                Online = true,
-                Connections = g.Count(),
-                Ports = g.Select(x => x.Port).Distinct().OrderBy(x => x).ToArray(),
-                LastActivity = g.Max(x => x.LastActivity),
-            });
+            .ToDictionary(g => g.Key, g => BuildWorkerLiveStats(pool, g));
 
         return new Responses.MinerLiveStats
         {
             OnlineConnections = connections.Length,
             OnlineWorkers = workers.Count,
             Workers = workers,
+        };
+    }
+
+    private Responses.WorkerLiveStats BuildWorkerLiveStats(PoolConfig pool,
+        IGrouping<string, WorkerConnectionInfo> connections)
+    {
+        var latest = connections.OrderByDescending(x => x.LastActivity).First();
+        var assessment = pool.MiningProfile?.Enabled == true ?
+            Mining.ExpertDifficultyAdvisor.Evaluate(latest.DifficultyMode,
+                Math.Max(0, (clock.Now - latest.Created).TotalSeconds), latest.AcceptedShares,
+                latest.CurrentSharesPerSecond, latest.SmoothedSharesPerSecond,
+                latest.CurrentDifficulty, pool.MiningProfile) : null;
+        string warning = null;
+
+        if(assessment?.ShouldWarn == true)
+        {
+            var current = assessment.SmoothedSharesPerSecond.ToString("0.###", CultureInfo.InvariantCulture);
+            warning = assessment.Kind == "low" ?
+                $"Fixed difficulty mismatch detected. Your miner is submitting fewer shares than expected.\n\nCurrent: {current} shares/s\nRecommended Smart Start: sd={assessment.RecommendedDifficulty}" :
+                $"Your fixed difficulty is too low for the observed hashrate.\n\nCurrent: {current} shares/s\nRecommended Smart Start: sd={assessment.RecommendedDifficulty}";
+        }
+
+        return new Responses.WorkerLiveStats
+        {
+            Online = true,
+            Connections = connections.Count(),
+            Ports = connections.Select(x => x.Port).Distinct().OrderBy(x => x).ToArray(),
+            LastActivity = connections.Max(x => x.LastActivity),
+            ConnectedSince = connections.Min(x => x.Created),
+            DifficultyMode = latest.DifficultyMode.ToString().ToLowerInvariant(),
+            CurrentDifficulty = latest.CurrentDifficulty,
+            AcceptedShares = connections.Sum(x => x.AcceptedShares),
+            RejectedShares = connections.Sum(x => x.RejectedShares),
+            CurrentSharesPerSecond = latest.CurrentSharesPerSecond,
+            SmoothedSharesPerSecond = latest.SmoothedSharesPerSecond,
+            ExpectedSharesPerSecond = pool.MiningProfile?.ExpectedSharesPerSecond ?? 0,
+            RecommendedDifficulty = assessment?.RecommendedDifficulty,
+            RecommendedSmartStart = assessment?.RecommendedDifficulty is { } recommended ? $"sd={recommended}" : null,
+            FixedDifficultyWarning = warning,
         };
     }
 

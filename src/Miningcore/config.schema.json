@@ -430,6 +430,9 @@
         "jobRebroadcastTimeout": {
           "type": "integer"
         },
+        "miningProfile": {
+          "$ref": "#/definitions/PoolMiningProfileConfig"
+        },
         "paymentProcessing": {
           "$ref": "#/definitions/PoolPaymentProcessingConfig"
         },
@@ -474,6 +477,9 @@
         "null"
       ],
       "properties": {
+        "connectionRateLimit": {
+          "$ref": "#/definitions/StratumConnectionRateLimitConfig"
+        },
         "difficulty": {
           "type": "number"
         },
@@ -513,6 +519,27 @@
         "varDiff": {
           "$ref": "#/definitions/VarDiffConfig"
         }
+      }
+    },
+    "PoolMiningProfileConfig": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "algorithm": { "type": ["string", "null"] },
+        "difficultyFactor": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "expectedSharesPerSecond": { "type": "number" },
+        "expertMaximumSharesPerSecond": { "type": "number" },
+        "expertMinimumAcceptedShares": { "type": "integer" },
+        "expertMinimumObservationSeconds": { "type": "integer" },
+        "expertMinimumSharesPerSecond": { "type": "number" },
+        "hashrateUnit": { "type": ["string", "null"] },
+        "hashrateUnitScale": { "type": "number" },
+        "highEndThreshold": { "type": "number" },
+        "publicHost": { "type": ["string", "null"] },
+        "shareInterval": { "type": "number" }
       }
     },
     "PoolPaymentProcessingConfig": {
@@ -846,12 +873,34 @@
         }
       }
     },
+    "StratumConnectionRateLimitConfig": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "maxConnectionsPerIp": { "type": "integer" },
+        "windowSeconds": { "type": "integer" }
+      }
+    },
     "VarDiffConfig": {
       "type": [
         "object",
         "null"
       ],
       "properties": {
+        "fastRetargetShareRateMultiplier": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fastRetargetShares": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "maxDelta": {
           "type": [
             "number",

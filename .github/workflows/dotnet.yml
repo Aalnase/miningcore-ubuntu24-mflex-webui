@@ -12,7 +12,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:18
+        image: postgres:18@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_USER: postgres
@@ -27,7 +27,7 @@ jobs:
 
     steps:
     - name: Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
         fetch-depth: 0
 
@@ -35,32 +35,39 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y \
-          cmake \
-          ninja-build \
-          build-essential \
-          libssl-dev \
-          pkg-config \
-          libboost-all-dev \
-          libsodium-dev \
-          libzmq5 \
-          libzmq3-dev \
-          libgmp-dev \
-          libc++-dev \
-          zlib1g-dev
+          cmake=3.28.3-1build7 \
+          clang=1:18.0-59~exp2 \
+          ninja-build=1.11.1-2 \
+          build-essential=12.10ubuntu1 \
+          libssl-dev=3.0.13-0ubuntu3.11 \
+          pkg-config=1.8.1-2build1 \
+          libboost-all-dev=1.83.0.1ubuntu2 \
+          libsodium-dev=1.0.18-1ubuntu0.24.04.1 \
+          libzmq5=4.3.5-1build2 \
+          libzmq3-dev=4.3.5-1build2 \
+          libgmp-dev=2:6.3.0+dfsg-2ubuntu6.1 \
+          libc++-dev=1:18.0-59~exp2 \
+          zlib1g-dev=1:1.3.dfsg-3.1ubuntu2.1
 
     - name: Setup .NET 10
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
       with:
-        dotnet-version: 10.0.x
+        dotnet-version: 10.0.110
 
     - name: Restore dependencies
-      run: dotnet restore src
+      run: dotnet restore src/Miningcore.sln --locked-mode --configfile NuGet.Config
 
     - name: Publish Miningcore on Ubuntu 24.04
-      run: dotnet publish src/Miningcore/Miningcore.csproj -c Release --framework net10.0 -o build
+      run: dotnet publish src/Miningcore/Miningcore.csproj --no-restore -c Release --framework net10.0 -o build
 
     - name: Smoke-test published binary
       run: ./build/Miningcore --version
 
     - name: Test PostgreSQL 18 compatibility guard
       run: dotnet test src/Miningcore.Tests/Miningcore.Tests.csproj -c Release --no-restore --filter PostgresVersionTests --logger:"console;verbosity=detailed"
+
+    - name: Test fresh-schema failure atomicity
+      env:
+        FRESH_SCHEMA_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/miningcore_ci
+        FRESH_SCHEMA_TEST_ROLE: postgres
+      run: python3 -m unittest tests.fresh_schema_atomicity_test -v

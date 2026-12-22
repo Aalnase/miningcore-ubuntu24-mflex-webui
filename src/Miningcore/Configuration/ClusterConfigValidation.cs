@@ -1,4 +1,5 @@
 using FluentValidation;
+using Miningcore.Mining;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Miningcore.Configuration;
@@ -97,6 +98,16 @@ public class PoolEndpointValidator : AbstractValidator<PoolEndpoint>
         RuleFor(j => j.VarDiff)
             .SetValidator(new VarDiffConfigValidator())
             .When(x => x.VarDiff != null);
+
+        RuleFor(j => j.ConnectionRateLimit.WindowSeconds)
+            .GreaterThan(0)
+            .When(j => j.ConnectionRateLimit != null)
+            .WithMessage("Pool Endpoint: connectionRateLimit.windowSeconds must be positive");
+
+        RuleFor(j => j.ConnectionRateLimit.MaxConnectionsPerIp)
+            .GreaterThan(0)
+            .When(j => j.ConnectionRateLimit != null)
+            .WithMessage("Pool Endpoint: connectionRateLimit.maxConnectionsPerIp must be positive");
     }
 }
 
@@ -135,6 +146,20 @@ public class VarDiffConfigValidator : AbstractValidator<VarDiffConfig>
         RuleFor(j => j.RetargetTime)
             .GreaterThan(0)
             .WithMessage("VarDiff: retargetTime invalid");
+
+        RuleFor(j => j.FastRetargetShares)
+            .InclusiveBetween(3, 10)
+            .When(x => x.FastRetargetShares.HasValue)
+            .WithMessage("VarDiff: fastRetargetShares must be between 3 and 10");
+
+        RuleFor(j => j.FastRetargetShareRateMultiplier)
+            .GreaterThan(1)
+            .When(x => x.FastRetargetShareRateMultiplier.HasValue)
+            .WithMessage("VarDiff: fastRetargetShareRateMultiplier must be greater than 1");
+
+        RuleFor(j => j)
+            .Must(x => x.FastRetargetShares.HasValue == x.FastRetargetShareRateMultiplier.HasValue)
+            .WithMessage("VarDiff: fast retarget share count and rate multiplier must be configured together");
     }
 }
 
@@ -173,6 +198,14 @@ public class PoolConfigValidator : AbstractValidator<PoolConfig>
         RuleForEach(j => j.Ports.Values)
             .SetValidator(x => new PoolEndpointValidator())
             .When(x => x.Ports != null);
+
+        RuleFor(j => j)
+            .Custom((pool, context) =>
+            {
+                foreach(var error in MiningConnectionProfilePolicy.Validate(pool))
+                    context.AddFailure(nameof(PoolConfig.MiningProfile), error);
+            })
+            .When(x => x.MiningProfile?.Enabled == true);
 
         RuleFor(j => j.Address)
             .NotNull()

@@ -27,6 +27,7 @@ namespace Miningcore.Stratum;
 
 public abstract class StratumServer
 {
+    private readonly StratumConnectionRateLimiter connectionRateLimiter = new();
     protected StratumServer(
         IComponentContext ctx,
         IMessageBus messageBus,
@@ -153,6 +154,14 @@ public abstract class StratumServer
             if (DisconnectIfBanned(socket, remoteEndpoint))
                 return;
 
+            if(!connectionRateLimiter.TryAcquire(port.IPEndPoint.Port, remoteEndpoint.Address,
+                port.PoolEndpoint.ConnectionRateLimit, clock.Now))
+            {
+                logger.Warn(() => $"Rejecting connection-rate excess from {remoteEndpoint.Address.CensorOrReturn(clusterConfig.Logging.GPDRCompliant)} on port {port.IPEndPoint.Port}");
+                socket.Close();
+                return;
+            }
+
             var workerTracker = ctx.Resolve<IWorkerConnectionTracker>();
 
             // init connection
@@ -191,6 +200,15 @@ public abstract class StratumServer
         if(banManager?.IsBanned(connection.RemoteEndpoint.Address) == true)
         {
             logger.Info(() => $"[{connection.ConnectionId}] Disconnecting banned client @ {connection.RemoteEndpoint.Address}");
+            Disconnect(connection);
+            return;
+        }
+
+        if(request.Method?.EndsWith(".authorize", StringComparison.OrdinalIgnoreCase) == true &&
+            !connection.TryRegisterAuthorizeAttempt(clock.Now, 3, TimeSpan.FromMinutes(1)))
+        {
+            logger.Warn(() => $"[{connection.ConnectionId}] Authorize attempt limit exceeded");
+            banManager?.Ban(connection.RemoteEndpoint.Address, TimeSpan.FromMinutes(1));
             Disconnect(connection);
             return;
         }

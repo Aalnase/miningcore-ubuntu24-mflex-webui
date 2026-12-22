@@ -11,4 +11,14 @@ public class BitcoinPoolPaymentProcessingConfigExtra
     /// if True, miners pay payment tx fees
     /// </summary>
     public bool MinersPayTxFees { get; set; }
+
+    /// <summary>
+    /// Require a durable PostgreSQL outbox before broadcasting payouts.
+    /// </summary>
+    public bool PayoutOutboxEnabled { get; set; }
+
+    /// <summary>
+    /// Minimum number of full days between completed payout batches. Zero disables scheduling.
+    /// </summary>
+    public int PayoutIntervalDays { get; set; }
 }

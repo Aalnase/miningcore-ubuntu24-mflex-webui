@@ -541,6 +541,9 @@ public abstract class BitcoinJobManagerBase<TJob> : JobManagerBase<TJob>
 
     protected virtual IDestination AddressToDestination(string address, BitcoinAddressType? addressType)
     {
+        if(!string.IsNullOrEmpty(address) && address.StartsWith("bitcoincash:", StringComparison.OrdinalIgnoreCase))
+            return BitcoinUtils.BCashAddressToDestination(address, network);
+
         if(!addressType.HasValue)
             return BitcoinUtils.AddressToDestination(address, network);
 

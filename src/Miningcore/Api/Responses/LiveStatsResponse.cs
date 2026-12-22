@@ -28,6 +28,28 @@ public class WorkerLiveStats
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTime? LastActivity { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? ConnectedSince { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string DifficultyMode { get; set; }
+
+    public double CurrentDifficulty { get; set; }
+    public long AcceptedShares { get; set; }
+    public long RejectedShares { get; set; }
+    public double CurrentSharesPerSecond { get; set; }
+    public double SmoothedSharesPerSecond { get; set; }
+    public double ExpectedSharesPerSecond { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? RecommendedDifficulty { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string RecommendedSmartStart { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string FixedDifficultyWarning { get; set; }
 }
 
 public class PoolLiveStats

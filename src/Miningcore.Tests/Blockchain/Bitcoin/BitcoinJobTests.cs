@@ -27,7 +27,7 @@ public class BitcoinJobTests : TestBase
         var nonce = submitParams[4] as string;
 
         // validate & process
-        var (share, blockHex) = job.ProcessShare(worker, extraNonce2, nTime, nonce);
+        var (share, blockHex, _, _) = job.ProcessShare(worker, extraNonce2, nTime, nonce);
 
         Assert.NotNull(share);
         Assert.Equal("00000056300e9fd18624edd7eaa8bcd6c8466d7eb8cf91b4e60f9d35fa97f504", share.BlockHash);
@@ -49,7 +49,7 @@ public class BitcoinJobTests : TestBase
         var nonce = submitParams[4] as string;
 
         // validate & process
-        var (share, _) = job.ProcessShare(worker, extraNonce2, nTime, nonce);
+        var (share, _, _, _) = job.ProcessShare(worker, extraNonce2, nTime, nonce);
 
         Assert.NotNull(share);
         Assert.True(share.IsBlockCandidate);

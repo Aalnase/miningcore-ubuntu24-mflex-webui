@@ -31,9 +31,10 @@ public class EquihashPayoutHandler : BitcoinPayoutHandler
         IBlockRepository blockRepo,
         IBalanceRepository balanceRepo,
         IPaymentRepository paymentRepo,
+        IPayoutOutboxRepository payoutOutboxRepository,
         IMasterClock clock,
         IMessageBus messageBus) :
-        base(ctx, cf, mapper, shareRepo, blockRepo, balanceRepo, paymentRepo, clock, messageBus)
+        base(ctx, cf, mapper, shareRepo, blockRepo, balanceRepo, paymentRepo, payoutOutboxRepository, clock, messageBus)
     {
     }
 

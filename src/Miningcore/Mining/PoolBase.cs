@@ -183,6 +183,7 @@ public abstract class PoolBase : StratumServer,
                 logger.Info(() => $"[{connection.ConnectionId}] VarDiff update to {Math.Round(newDiff.Value, 3)}{(idle ? " [IDLE]" : "")}");
 
                 await OnVarDiffUpdateAsync(connection, newDiff.Value, ct);
+                connection.UpdateDifficulty(newDiff.Value);
             }
         }
     }

@@ -33,16 +33,21 @@ If WebUI installation is enabled later with `INSTALL_WEBUI=true`, the installer 
 Run interactively:
 
 ```bash
-sudo ./contrib/install/install-ubuntu-24.04.sh
+SOURCE_DIGEST="$(python3 -B contrib/install/canonical-source-v2.py . --digest-only)"
+sudo MININGCORE_SOURCE_SHA256="$SOURCE_DIGEST" ./contrib/install/install-ubuntu-24.04.sh
 ```
 
 Or non-interactively:
 
 ```bash
-sudo POOL_MODE=home ./contrib/install/install-ubuntu-24.04.sh
-sudo POOL_MODE=public MFLEX_POOL_ADDRESS=M... ./contrib/install/install-ubuntu-24.04.sh
-sudo POOL_MODE=public INSTALL_WEBUI=true WEBUI_DOMAIN=test.go-poolmining.com LETSENCRYPT_EMAIL=admin@example.com ./contrib/install/install-ubuntu-24.04.sh
+sudo MININGCORE_SOURCE_SHA256="$SOURCE_DIGEST" POOL_MODE=home ./contrib/install/install-ubuntu-24.04.sh
+sudo MININGCORE_SOURCE_SHA256="$SOURCE_DIGEST" POOL_MODE=public MFLEX_POOL_ADDRESS=M... ./contrib/install/install-ubuntu-24.04.sh
+sudo MININGCORE_SOURCE_SHA256="$SOURCE_DIGEST" POOL_MODE=public INSTALL_WEBUI=true WEBUI_DOMAIN=test.go-poolmining.com LETSENCRYPT_EMAIL=admin@example.com ./contrib/install/install-ubuntu-24.04.sh
 ```
+
+The source digest is mandatory and binds the isolated build copy to the exact
+reviewed tracked and non-ignored untracked tree. Each staged Miningcore release
+also contains `MININGCORE-PROVENANCE` and a verified `PAYLOAD-SHA256SUMS` file.
 
 ## Important files
 
@@ -95,7 +100,50 @@ sudo systemctl restart miningcore
 
 ## Updating
 
-Re-run the installer from an updated checkout. It rebuilds Miningcore and Multiflex Core, refreshes systemd units, and creates timestamped backups of existing config files before regenerating them.
+For a complete reprovision, re-run the normal installer from an updated checkout.
+
+For a reviewed, prebuilt Miningcore-only release, use the narrow upgrade mode. It
+requires the canonical source digest, exact Git HEAD, payload-manifest digest,
+and hash of the unchanged live config before it creates its transaction journal:
+
+```bash
+sudo \
+  EXPECTED_UPGRADE_SOURCE_SHA256=<canonical-source-sha256> \
+  EXPECTED_UPGRADE_SOURCE_ARCHIVE_SHA256=<source-archive-sha256> \
+  EXPECTED_UPGRADE_SOURCE_HEAD=<40-character-git-head> \
+  EXPECTED_UPGRADE_CANDIDATE_SHA256=<candidate-archive-sha256> \
+  EXPECTED_UPGRADE_MANIFEST_SHA256=<PAYLOAD-SHA256SUMS-sha256> \
+  EXPECTED_UPGRADE_SOURCE_INVENTORY_SHA256=<source-inventory-sha256> \
+  EXPECTED_UPGRADE_PRODUCTION_INVENTORY_SHA256=<production-inventory-sha256> \
+  EXPECTED_UPGRADE_CONFIG_SHA256=<live-config-sha256> \
+  UPGRADE_POOL_ID=mflex \
+  UPGRADE_HOLD_MINIMUM=1000000000000 \
+  UPGRADE_FB_ENABLED=false \
+  ./contrib/install/install-ubuntu-24.04.sh \
+    --upgrade-miningcore /root/reviewed-miningcore-release
+```
+
+The first health-start must use `UPGRADE_FB_ENABLED=false`. A later controlled
+Phase-7 activation may set it to `true` only when the reviewed source config
+already contains the explicit disabled state; that activation runs through the
+same journal and start inhibitor.
+
+The narrow mode does not install packages, rebuild Multiflex, change firewall
+rules, or install the WebUI. It journals the config, schema state, release
+pointer, service state, and start inhibitor before mutation. It raises the
+target pool's parent-coin payout minimum and disables other active pools'
+payment processors while leaving their mining/share paths online. FB's separate
+minimum remains exactly `1`.
+
+If power is lost or the command exits with an incomplete journal, recover before
+any new installation attempt:
+
+```bash
+sudo ./contrib/install/install-ubuntu-24.04.sh --recover
+```
+
+An active journal rolls back. A committed journal validates and completes the
+reviewed release forward; recovery never guesses between those states.
 
 ## Notes
 

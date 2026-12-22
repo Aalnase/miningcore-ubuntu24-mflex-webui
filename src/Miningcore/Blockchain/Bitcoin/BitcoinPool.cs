@@ -206,8 +206,56 @@ private static byte[] Tag12FromAddress(string address)
         var minerName = split?.FirstOrDefault()?.Trim();
         var workerName = split?.Skip(1).FirstOrDefault()?.Trim() ?? string.Empty;
 
-        // assumes that minerName is an address
-        context.IsAuthorized = await manager.ValidateAddressAsync(minerName, ct);
+        context.IsAuthorized = false;
+        context.RewardSnapshot = null;
+
+        if(manager.FbPayoutRoutingConfigured)
+        {
+            var parsed = MergeMiningLoginParser.Parse(workerValue, password);
+            if(parsed.Success)
+            {
+                workerName = parsed.Options.Worker;
+                var persistenceReady = false;
+                try
+                {
+                    persistenceReady = await manager.IsAuxPowCandidatePersistenceReadyAsync(ct);
+                }
+                catch(Exception ex)
+                {
+                    logger.Warn(ex, () => "FB payout persistence readiness check failed");
+                }
+
+                MergeMiningRewardRoutingResult routing = null;
+                if(persistenceReady)
+                {
+                    routing = await MergeMiningRewardRouter.ResolveAsync(parsed.Options, true,
+                        manager.ParentTreasuryAddress,
+                        manager.ValidateAddressAsync,
+                        manager.ValidateAuxAddressAsync,
+                        ct);
+                }
+                else if(parsed.Options.Mode == MergeMiningPayoutMode.Auto &&
+                    await manager.ValidateAddressAsync(parsed.Options.LoginAddress, ct))
+                {
+                    // Keep existing parent-address username+x miners working while all FB modes fail closed.
+                    routing = MergeMiningRewardRoutingResult.Ok(new RewardSnapshot(
+                        MergeMiningPayoutMode.LegacyMflex, null, parsed.Options.LoginAddress));
+                }
+
+                if(routing?.Success == true)
+                {
+                    context.RewardSnapshot = routing.Snapshot;
+                    minerName = routing.Snapshot.ParentMflexAddress;
+                    context.IsAuthorized = true;
+                }
+            }
+        }
+        else
+        {
+            // Vanilla/legacy behavior when the combined auxPow+mflex+fbFirstPayouts opt-in is inactive.
+            context.IsAuthorized = await manager.ValidateAddressAsync(minerName, ct);
+        }
+
         context.Miner = minerName;
         context.Worker = workerName;
 
@@ -255,6 +303,11 @@ private static byte[] Tag12FromAddress(string address)
 
                 await connection.NotifyAsync(BitcoinStratumMethods.SetDifficulty, new object[] { context.Difficulty });
             }
+
+            var difficultyMode = context.VarDiff == null ? MiningDifficultyMode.Fixed :
+                startDiff.HasValue && context.Difficulty == startDiff.Value ? MiningDifficultyMode.SmartStart :
+                MiningDifficultyMode.Automatic;
+            connection.SetMiningState(difficultyMode, context.Difficulty);
 
             if(mflexEnabled)
             {
@@ -348,6 +401,8 @@ private object CreateWorkerJob(StratumConnection connection, bool cleanJob)
     }
 
     var job = baseJob.CloneWithMflexIdTag(tag12, deltaSats);
+    job.SetRewardSnapshot(context.RewardSnapshot ?? new RewardSnapshot(
+        MergeMiningPayoutMode.LegacyMflex, null, context.Miner));
 
     lock(context)
     {
@@ -431,6 +486,7 @@ private object CreateWorkerJob(StratumConnection connection, bool cleanJob)
 
             // update client stats
             context.Stats.ValidShares++;
+            connection.RecordShare(true);
 
             await UpdateVarDiffAsync(connection, false, ct);
         }
@@ -442,6 +498,7 @@ private object CreateWorkerJob(StratumConnection connection, bool cleanJob)
 
             // update client stats
             context.Stats.InvalidShares++;
+            connection.RecordShare(false);
             logger.Info(() => $"[{connection.ConnectionId}] Share rejected: {ex.Message} [{context.UserAgent}]");
 
             // banning
@@ -481,6 +538,7 @@ private object CreateWorkerJob(StratumConnection connection, bool cleanJob)
             if(requestedDiff > poolEndpoint.Difficulty)
             {
                 context.SetDifficulty(requestedDiff);
+                connection.UpdateDifficulty(context.Difficulty);
                 await connection.NotifyAsync(BitcoinStratumMethods.SetDifficulty, new object[] { context.Difficulty });
 
                 logger.Info(() => $"[{connection.ConnectionId}] Difficulty set to {requestedDiff} as requested by miner");
@@ -565,6 +623,7 @@ private object CreateWorkerJob(StratumConnection connection, bool cleanJob)
         {
             context.VarDiff = null; // disable vardiff
             context.SetDifficulty(requestedDiff);
+            connection.SetMiningState(MiningDifficultyMode.Fixed, context.Difficulty);
 
             logger.Info(() => $"[{connection.ConnectionId}] Difficulty set to {requestedDiff} as requested by miner. VarDiff now disabled.");
 

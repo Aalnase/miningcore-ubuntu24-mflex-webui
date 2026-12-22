@@ -89,6 +89,13 @@ public class BlockTemplate
     public string DefaultWitnessCommitment { get; set; }
 
     /// <summary>
+    /// DigiDollar oracle commitment. If present, pools must include it exactly
+    /// once as a zero-value coinbase output.
+    /// </summary>
+    [JsonProperty("default_oracle_commitment")]
+    public string DefaultOracleCommitment { get; set; }
+
+    /// <summary>
     /// CommunityAutonomous
     /// </summary>
     [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]

@@ -37,6 +37,10 @@ public class BitcoinJob
     private BitcoinTemplate.BitcoinNetworkParams networkParams;
     protected readonly ConcurrentDictionary<string, bool> submissions = new(StringComparer.OrdinalIgnoreCase);
     protected uint256 blockTargetValue;
+    protected uint256 auxPowTargetValue;
+    protected string auxPowBlockHash;
+    protected long auxPowCoinbaseValue;
+    protected byte[] auxPowCommitmentScriptBytes;
     protected byte[] coinbaseFinal;
     protected string coinbaseFinalHex;
     protected byte[] coinbaseInitial;
@@ -64,6 +68,36 @@ public class BitcoinJob
     protected static uint txInPrevOutIndex = (uint) (Math.Pow(2, 32) - 1);
     protected static uint txInSequence;
     protected static uint txLockTime;
+
+
+    public void SetAuxPowTemplate(string auxBlockHash, string auxTarget, int chainMerkleNonce = 0,
+        long coinbaseValue = 0)
+    {
+        if(string.IsNullOrEmpty(auxBlockHash) || string.IsNullOrEmpty(auxTarget))
+            return;
+
+        auxPowBlockHash = auxBlockHash;
+        auxPowCoinbaseValue = coinbaseValue;
+        auxPowTargetValue = new uint256(auxTarget);
+        auxPowCommitmentScriptBytes = BuildAuxPowCommitment(auxBlockHash, chainMerkleNonce);
+    }
+
+    protected virtual byte[] BuildAuxPowCommitment(string auxBlockHash, int chainMerkleNonce)
+    {
+        // Namecoin-style merged-mining commitment:
+        // fabe6d6d || LE(aux-chain merkle root) || LE32(tree size=1) || LE32(nonce)
+        using(var stream = new MemoryStream())
+        {
+            stream.Write(new byte[] { 0xfa, 0xbe, 0x6d, 0x6d });
+            var root = auxBlockHash.HexToByteArray().ReverseInPlace();
+            stream.Write(root);
+            var size = BitConverter.GetBytes((uint) 1);
+            var nonce = BitConverter.GetBytes((uint) chainMerkleNonce);
+            stream.Write(size);
+            stream.Write(nonce);
+            return stream.ToArray();
+        }
+    }
 
     protected virtual void BuildMerkleBranches()
     {
@@ -221,9 +255,12 @@ public class BitcoinJob
     protected virtual byte[] SerializeOutputTransaction(Transaction tx)
     {
         var withDefaultWitnessCommitment = !string.IsNullOrEmpty(BlockTemplate.DefaultWitnessCommitment);
+        var withDefaultOracleCommitment = !string.IsNullOrEmpty(BlockTemplate.DefaultOracleCommitment);
 
         var outputCount = (uint) tx.Outputs.Count;
         if(withDefaultWitnessCommitment)
+            outputCount++;
+        if(withDefaultOracleCommitment)
             outputCount++;
 
         using(var stream = new MemoryStream())
@@ -278,6 +315,18 @@ public class BitcoinJob
                 bs.ReadWrite(raw);
             }
 
+            // serialize DigiDollar oracle commitment as exact zero-value scriptPubKey
+            if(withDefaultOracleCommitment)
+            {
+                amount = 0;
+                raw = BlockTemplate.DefaultOracleCommitment.HexToByteArray();
+                rawLength = (uint) raw.Length;
+
+                bs.ReadWrite(ref amount);
+                bs.ReadWriteAsVarInt(ref rawLength);
+                bs.ReadWrite(raw);
+            }
+
             // serialize outputs
             foreach(var output in tx.Outputs)
             {
@@ -311,6 +360,10 @@ public class BitcoinJob
 
         // push timestamp
         ops.Add(Op.GetPushOp(now));
+
+        // optional Namecoin-style AuxPoW commitment for merged mining
+        if(auxPowCommitmentScriptBytes?.Length > 0)
+            ops.Add(Op.GetPushOp(auxPowCommitmentScriptBytes));
 
         // push placeholder
         ops.Add(Op.GetPushOp(0));
@@ -423,7 +476,7 @@ public class BitcoinJob
             return blockHeader.ToBytes();
     }
 
-    protected virtual (Share Share, string BlockHex) ProcessShareInternal(
+    protected virtual (Share Share, string BlockHex, string AuxPowHex, string AuxBlockHash) ProcessShareInternal(
         StratumConnection worker, string extraNonce2, uint nTime, uint nonce, uint? versionBits)
     {
         var context = worker.ContextAs<BitcoinWorkerContext>();
@@ -448,6 +501,7 @@ public class BitcoinJob
 
         // check if the share meets the much harder block difficulty (block candidate)
         var isBlockCandidate = headerValue <= blockTargetValue;
+        var isAuxPowCandidate = auxPowTargetValue != null && headerValue <= auxPowTargetValue;
 
         // test if share meets at least workers current difficulty
         if(!isBlockCandidate && ratio < 0.99)
@@ -475,21 +529,74 @@ public class BitcoinJob
             Difficulty = stratumDifficulty / shareMultiplier,
         };
 
-        if(isBlockCandidate)
-        {
-            result.IsBlockCandidate = true;
+        string blockHex = null;
+        string auxPowHex = null;
 
+        if(isBlockCandidate || isAuxPowCandidate)
+        {
             Span<byte> blockHash = stackalloc byte[32];
             blockHasher.Digest(headerBytes, blockHash, nTime);
             result.BlockHash = blockHash.ToHexString();
 
-            var blockBytes = SerializeBlock(headerBytes, coinbase);
-            var blockHex = blockBytes.ToHexString();
+            if(isBlockCandidate)
+            {
+                result.IsBlockCandidate = true;
+                var blockBytes = SerializeBlock(headerBytes, coinbase);
+                blockHex = blockBytes.ToHexString();
+            }
 
-            return (result, blockHex);
+            if(isAuxPowCandidate)
+                auxPowHex = SerializeAuxPow(headerBytes, coinbase);
         }
 
-        return (result, null);
+        return (result, blockHex, auxPowHex, auxPowHex != null ? auxPowBlockHash : null);
+    }
+
+
+    protected virtual string SerializeAuxPow(byte[] header, byte[] coinbase)
+    {
+        if(string.IsNullOrEmpty(auxPowBlockHash))
+            return null;
+
+        using(var stream = new MemoryStream())
+        {
+            var bs = new BitcoinStream(stream, true);
+
+            // CMerkleTx: parent coinbase transaction
+            bs.ReadWrite(coinbase);
+
+            // parent block hash
+            Span<byte> parentHashBytes = stackalloc byte[32];
+            blockHasher.Digest(header, parentHashBytes);
+            var parentHash = new uint256(parentHashBytes.ToArray());
+            bs.ReadWrite(parentHash);
+
+            // parent merkle branch for coinbase at index 0
+            var branchCount = (uint) (merkleBranchesHex?.Length ?? 0);
+            bs.ReadWriteAsVarInt(ref branchCount);
+            if(merkleBranchesHex != null)
+            {
+                foreach(var branch in merkleBranchesHex)
+                {
+                    var b = branch.HexToByteArray();
+                    bs.ReadWrite(b);
+                }
+            }
+
+            uint coinbaseIndex = 0;
+            bs.ReadWrite(ref coinbaseIndex);
+
+            // aux-chain merkle branch: empty, because we commit a single aux block hash
+            uint chainBranchCount = 0;
+            bs.ReadWriteAsVarInt(ref chainBranchCount);
+            uint chainIndex = 0;
+            bs.ReadWrite(ref chainIndex);
+
+            // parent block header
+            bs.ReadWrite(header);
+
+            return stream.ToArray().ToHexString();
+        }
     }
 
     protected virtual byte[] SerializeCoinbase(string extraNonce1, string extraNonce2)
@@ -1148,13 +1255,24 @@ public BitcoinJob CloneWithMflexIdTag(byte[] tag, long deltaSats = 0)
     var clone = (BitcoinJob) MemberwiseClone();
 
     // Per-worker job params must not overwrite the shared base job
-    clone.jobParams = (object[]) jobParams.Clone();
+    clone.jobParams = jobParams != null ? (object[]) jobParams.Clone() : null;
 
-    clone.coinbaseFinal = clone.BuildCoinbaseFinalWithMflexId(tag, deltaSats);
-    clone.coinbaseFinalHex = clone.coinbaseFinal.ToHexString();
-    clone.jobParams[3] = clone.coinbaseFinalHex;
+    if(jobParams != null)
+    {
+        clone.coinbaseFinal = clone.BuildCoinbaseFinalWithMflexId(tag, deltaSats);
+        clone.coinbaseFinalHex = clone.coinbaseFinal.ToHexString();
+        clone.jobParams[3] = clone.coinbaseFinalHex;
+    }
 
     return clone;
+}
+
+public RewardSnapshot RewardSnapshot { get; private set; }
+public long AuxPowCoinbaseValue => auxPowCoinbaseValue;
+
+public void SetRewardSnapshot(RewardSnapshot snapshot)
+{
+    RewardSnapshot = snapshot;
 }
 
     public object GetJobParams(bool isNew)
@@ -1163,7 +1281,7 @@ public BitcoinJob CloneWithMflexIdTag(byte[] tag, long deltaSats = 0)
         return jobParams;
     }
 
-    public virtual (Share Share, string BlockHex) ProcessShare(StratumConnection worker,
+    public virtual (Share Share, string BlockHex, string AuxPowHex, string AuxBlockHash) ProcessShare(StratumConnection worker,
         string extraNonce2, string nTime, string nonce, string versionBits = null)
     {
         Contract.RequiresNonNull(worker);

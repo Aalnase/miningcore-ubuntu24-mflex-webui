@@ -5,6 +5,12 @@ namespace Miningcore.Blockchain.Bitcoin.Configuration;
 
 public class BitcoinPoolConfigExtra
 {
+    /// <summary>
+    /// Optional SHA256D AuxPoW child-chain merge-mining config.
+    /// Initial use: BCH parent + Namecoin aux via createauxblock/submitauxblock.
+    /// </summary>
+    public AuxPowConfig AuxPow { get; set; }
+
     public BitcoinAddressType AddressType { get; set; } = BitcoinAddressType.Legacy;
 
     public string BechPrefix { get; set; } = "bc";
@@ -40,4 +46,28 @@ public class BitcoinPoolConfigExtra
     /// Custom Arguments for getblocktemplate RPC
     /// </summary>
     public JToken GBTArgs { get; set; }
+}
+
+public class AuxPowConfig
+{
+    public bool Enabled { get; set; }
+    public string Coin { get; set; }
+    public string RpcUrl { get; set; }
+    public string RpcUser { get; set; }
+    public string RpcPassword { get; set; }
+    public string RewardAddress { get; set; }
+    public int ChainId { get; set; } = 1;
+    public int ChainMerkleNonce { get; set; } = 0;
+    public FbFirstPayoutConfig FbFirstPayouts { get; set; }
+}
+
+public class FbFirstPayoutConfig
+{
+    public bool Enabled { get; set; }
+    public string ParentRewardAddress { get; set; }
+    public int MinimumConfirmations { get; set; } = 100;
+    public decimal MinimumPayout { get; set; } = 1m;
+    public int PaymentConfirmations { get; set; } = 1;
+    public int SettlementIntervalSeconds { get; set; } = 60;
+    public bool MinersPayTxFees { get; set; } = true;
 }

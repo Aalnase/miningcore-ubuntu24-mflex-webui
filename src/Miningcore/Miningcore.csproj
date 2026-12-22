@@ -7,12 +7,19 @@
         <ServerGarbageCollection>true</ServerGarbageCollection>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <ImplicitUsings>true</ImplicitUsings>
+        <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+        <RestoreLockedMode>true</RestoreLockedMode>
+        <XelisHashV3BuildDir>$(BaseIntermediateOutputPath)xelishashv3-build</XelisHashV3BuildDir>
     </PropertyGroup>
 
     <PropertyGroup>
         <IsWindows Condition="'$(OS)' == 'Windows_NT'">true</IsWindows>
         <IsLinux Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Linux)))' == 'true'">true</IsLinux>
         <IsOSX Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::OSX)))' == 'true'">true</IsOSX>
+        <XelisHashV3BuildArtifact Condition="'$(IsLinux)' == 'true'">$(XelisHashV3BuildDir)/libxelishashv3.so</XelisHashV3BuildArtifact>
+        <XelisHashV3PublishArtifact Condition="'$(IsLinux)' == 'true'">$([System.IO.Path]::Combine('$(PublishDir)', 'libxelishashv3.so'))</XelisHashV3PublishArtifact>
+        <XelisHashV3BuildArtifact Condition="'$(IsWindows)' == 'true'">$(XelisHashV3BuildDir)/xelishashv3.dll</XelisHashV3BuildArtifact>
+        <XelisHashV3PublishArtifact Condition="'$(IsWindows)' == 'true'">$([System.IO.Path]::Combine('$(PublishDir)', 'libxelishashv3.dll'))</XelisHashV3PublishArtifact>
     </PropertyGroup>
 
     <ItemGroup>
@@ -45,7 +52,7 @@
         <PackageReference Include="Autofac" Version="8.2.0" />
         <PackageReference Include="Autofac.Extensions.DependencyInjection" Version="10.0.0" />
         <PackageReference Include="CircularBuffer" Version="1.4.0" />
-		<PackageReference Include="blake3" Version="0.5.1" />
+		<PackageReference Include="blake3" Version="0.5.1" ExcludeAssets="native" GeneratePathProperty="true" />
         <PackageReference Include="GitVersion.MsBuild" Version="5.12.0">
           <PrivateAssets>all</PrivateAssets>
           <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -67,7 +74,8 @@
         <PackageReference Include="FluentValidation.AspNetCore" Version="11.3.0" />
         <PackageReference Include="FluentValidation.DependencyInjectionExtensions" Version="11.11.0" />
         <PackageReference Include="JetBrains.Annotations" Version="2024.3.0" />
-        <PackageReference Include="MailKit" Version="3.5.0" />
+        <PackageReference Include="MailKit" Version="4.17.0" />
+        <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" ExcludeAssets="compile" />
         <PackageReference Include="McMaster.Extensions.CommandLineUtils" Version="4.0.2" />
         <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="10.0.9" />
         <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.9" />
@@ -94,6 +102,25 @@
         </PackageReference>
     </ItemGroup>
 
+    <!-- Select exactly one host-native Blake3 asset and flatten it into build/publish output. -->
+    <Target Name="RejectUnsupportedLinuxArchitecture" BeforeTargets="PrepareForBuild"
+            Condition="'$(IsLinux)' == 'true'">
+        <Error Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' != 'X64'"
+               Text="Linux builds require x86-64 because the pinned Blake3 runtime asset is linux-x64." />
+    </Target>
+    <ItemGroup Condition="'$(IsLinux)' == 'true'">
+        <None Include="$(Pkgblake3)/runtimes/linux-x64/native/libblake3_dotnet.so"
+              Link="libblake3_dotnet.so"
+              CopyToOutputDirectory="PreserveNewest"
+              CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(IsWindows)' == 'true'">
+        <None Include="$(Pkgblake3)/runtimes/win-x64/native/blake3_dotnet.dll"
+              Link="blake3_dotnet.dll"
+              CopyToOutputDirectory="PreserveNewest"
+              CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+
     <ItemGroup>
         <Reference Include="WebSocketManager">
             <HintPath>..\..\libs\WebSocketManager.dll</HintPath>
@@ -114,7 +141,7 @@
 
     <!-- Reference pre-built library binaries on Windows  -->
     <ItemGroup Condition="'$(IsWindows)' == 'true'">
-        <NativeLibs Include="$(ProjectDir)..\..\libs\runtimes\win-x64\*.dll" />
+        <NativeLibs Include="$(ProjectDir)..\..\libs\runtimes\win-x64\libcryptonote.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libethhash.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libcryptonight.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libmultihash.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libzmq.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\librandomarq.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libkawpow.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\librandomx.dll" />
         <None Include="@(NativeLibs)" Visible="False">
             <Link>%(RecursiveDir)%(FileName)%(Extension)</Link>
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -129,13 +156,13 @@
 
     <!-- Build library binaries from source on Linux -->
     <Target Name="BuildNativeLibsLinux" AfterTargets="AfterBuild" Condition="'$(IsLinux)' == 'true' and '$(SkipNativeBuild)' != 'true'">
-        <Exec Command="(cd $(ProjectDir) &amp;&amp; sh build-libs-linux.sh $(OutDir))" />
+        <Exec Command="(cd &quot;$(ProjectDir)&quot; &amp;&amp; bash build-libs-linux.sh &quot;$(OutDir)&quot;)" />
     </Target>
 
     <!-- Include library binaries in publish on Windows -->
     <Target Name="NativeLibsPublishIncludeWin" BeforeTargets="PrepareForPublish" Condition="'$(IsWindows)' == 'true'">
         <ItemGroup>
-            <Libs Include="$(ProjectDir)..\..\libs\runtimes\win-x64\*.dll" />
+            <Libs Include="$(ProjectDir)..\..\libs\runtimes\win-x64\libcryptonote.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libethhash.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libcryptonight.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libmultihash.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libzmq.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\librandomarq.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\libkawpow.dll;$(ProjectDir)..\..\libs\runtimes\win-x64\librandomx.dll" />
             <ContentWithTargetPath Include="@(Libs->'%(FullPath)')" RelativePath="%(Libs.Identity)" TargetPath="%(Libs.Filename)%(Libs.Extension)" CopyToPublishDirectory="PreserveNewest" />
         </ItemGroup>
     </Target>
@@ -143,18 +170,38 @@
     <!-- Include library binaries in publish on Linux -->
     <Target Name="NativeLibsPublishIncludeLinux" BeforeTargets="PrepareForPublish" Condition="'$(IsLinux)' == 'true'">
         <ItemGroup>
-            <Libs Include="$(OutDir)*.so" />
+            <Libs Include="$(OutDir)libmultihash.so;$(OutDir)libbeamhash.so;$(OutDir)libetchash.so;$(OutDir)libethhash.so;$(OutDir)libethhashb3.so;$(OutDir)libubqhash.so;$(OutDir)libcryptonote.so;$(OutDir)libcryptonight.so;$(OutDir)libverushash.so;$(OutDir)libfiropow.so;$(OutDir)libkawpow.so;$(OutDir)libmeowpow.so;$(OutDir)libdero.so;$(OutDir)libcortexcuckoocycle.so;$(OutDir)libprogpowz.so;$(OutDir)libzanonote.so;$(OutDir)libmeraki.so;$(OutDir)libphihash.so;$(OutDir)libsccpow.so;$(OutDir)libnexapow.so;$(OutDir)librandomx.so;$(OutDir)librandomarq.so;$(OutDir)libpanthera.so" />
             <ContentWithTargetPath Include="@(Libs->'%(FullPath)')" RelativePath="%(Libs.Identity)" TargetPath="%(Libs.Filename)%(Libs.Extension)" CopyToPublishDirectory="PreserveNewest" />
         </ItemGroup>
     </Target>
 
-  <Target Name="BuildXelisHashV3Native" BeforeTargets="Publish">
-    <Exec Command="cmake -S &quot;$(MSBuildProjectDirectory)/../Native/libxelishashv3&quot; -B &quot;$(MSBuildProjectDirectory)/../Native/libxelishashv3/build&quot; -DCMAKE_BUILD_TYPE=Release" />
-    <Exec Command="cmake --build &quot;$(MSBuildProjectDirectory)/../Native/libxelishashv3/build&quot; --parallel" />
+  <Target Name="VerifyXelisHashV3Vendor" BeforeTargets="BuildXelisHashV3Native"
+          Condition="'$(SkipNativeBuild)' != 'true' and ('$(IsLinux)' == 'true' or '$(IsWindows)' == 'true')">
+    <Exec Condition="'$(IsLinux)' == 'true'"
+          Command="bash &quot;$(MSBuildProjectDirectory)/../Native/libxelishashv3/verify-xelis-vendor.sh&quot;" />
+    <Exec Condition="'$(IsWindows)' == 'true'"
+          Command="powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\Native\libxelishashv3\verify-xelis-vendor.ps1&quot;" />
   </Target>
 
-  <Target Name="CopyXelisHashV3Native" AfterTargets="Publish">
-    <Copy SourceFiles="$(MSBuildProjectDirectory)/../Native/libxelishashv3/build/libxelishashv3.so" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  <Target Name="BuildXelisHashV3Native" BeforeTargets="Publish"
+          Condition="'$(SkipNativeBuild)' != 'true' and ('$(IsLinux)' == 'true' or '$(IsWindows)' == 'true')">
+    <RemoveDir Directories="$(XelisHashV3BuildDir)" />
+    <MakeDir Directories="$(XelisHashV3BuildDir)" />
+    <Exec Condition="'$(IsLinux)' == 'true'"
+          Command="cmake -S &quot;$(MSBuildProjectDirectory)/../Native/libxelishashv3&quot; -B &quot;$(XelisHashV3BuildDir)&quot; -DCMAKE_BUILD_TYPE=Release" />
+    <Exec Condition="'$(IsWindows)' == 'true'"
+          Command="cmake -S &quot;$(MSBuildProjectDirectory)\..\Native\libxelishashv3&quot; -B &quot;$(XelisHashV3BuildDir)&quot; -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=&quot;$(XelisHashV3BuildDir)&quot; -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=&quot;$(XelisHashV3BuildDir)&quot;" />
+    <Exec Condition="'$(IsLinux)' == 'true'"
+          Command="cmake --build &quot;$(XelisHashV3BuildDir)&quot; --parallel" />
+    <Exec Condition="'$(IsWindows)' == 'true'"
+          Command="cmake --build &quot;$(XelisHashV3BuildDir)&quot; --config Release --parallel" />
+    <Error Condition="!Exists('$(XelisHashV3BuildArtifact)')"
+           Text="Clean XelisHashV3 build did not produce $(XelisHashV3BuildArtifact)" />
+  </Target>
+
+  <Target Name="CopyXelisHashV3Native" AfterTargets="Publish"
+          Condition="'$(SkipNativeBuild)' != 'true' and ('$(IsLinux)' == 'true' or '$(IsWindows)' == 'true')">
+    <Copy SourceFiles="$(XelisHashV3BuildArtifact)" DestinationFiles="$(XelisHashV3PublishArtifact)" SkipUnchangedFiles="false" />
   </Target>
 
 </Project>

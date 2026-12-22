@@ -18,6 +18,11 @@ public class BitcoinWorkerContext : WorkerContextBase
     public override string Worker { get; set; }
 
     /// <summary>
+    /// Immutable payout routing resolved during authorization.
+    /// </summary>
+    public RewardSnapshot RewardSnapshot { get; set; }
+
+    /// <summary>
     /// Unique value assigned per worker
     /// </summary>
     public string ExtraNonce1 { get; set; }

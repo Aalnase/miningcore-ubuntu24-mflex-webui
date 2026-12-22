@@ -28,6 +28,19 @@ public class HashingTests : TestBase
     }
 
     [Fact]
+    public void RinHash_Hash()
+    {
+        var hasher = new RinHash();
+        var hash = new byte[32];
+        hasher.Digest(testValue, hash);
+        var secondHash = new byte[32];
+        hasher.Digest(testValue, secondHash);
+
+        Assert.Equal(hash, secondHash);
+        Assert.Contains(hash, value => value != 0);
+    }
+
+    [Fact]
     public void Blake2s_Hash()
     {
         var hasher = new Blake2s();

@@ -16,6 +16,7 @@ using McMaster.Extensions.CommandLineUtils;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -24,6 +25,8 @@ using Miningcore.Api;
 using Miningcore.Api.Controllers;
 using Miningcore.Api.Middlewares;
 using Miningcore.Api.Responses;
+using Miningcore.Blockchain.Bitcoin;
+using Miningcore.Blockchain.Bitcoin.Configuration;
 using Miningcore.Configuration;
 using Miningcore.Crypto.Hashing.Algorithms;
 using Miningcore.Crypto.Hashing.Equihash;
@@ -50,6 +53,7 @@ using Miningcore.Persistence.Postgres.Repositories;
 using Miningcore.Util;
 using NBitcoin.Zcash;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Schema;
 using Newtonsoft.Json.Schema.Generation;
 using Newtonsoft.Json.Serialization;
@@ -89,15 +93,16 @@ public class Program : BackgroundService
                 return;
             }
 
-            if(dumpConfigOption.HasValue())
-            {
-                DumpParsedConfig(clusterConfig);
-                return;
-            }
-
             if(generateSchemaOption.HasValue())
             {
                 GenerateJsonConfigSchema();
+                return;
+            }
+
+            if(payoutOutboxReconcileOption.HasValue() && !configFileOption.HasValue())
+            {
+                Environment.ExitCode = 1;
+                await Console.Error.WriteLineAsync("--payout-outbox-reconcile requires --config");
                 return;
             }
 
@@ -111,6 +116,12 @@ public class Program : BackgroundService
 
             isShareRecoveryMode = shareRecoveryOption.HasValue();
             clusterConfig = ReadConfig(configFileOption.Value());
+
+            if(dumpConfigOption.HasValue())
+            {
+                DumpParsedConfig(clusterConfig);
+                return;
+            }
 
             ValidateConfig();
 
@@ -177,6 +188,14 @@ public class Program : BackgroundService
 
                         // MVC
                         services.AddSingleton<IHttpContextAccessor, HttpContextAccessor>();
+                        services.AddAntiforgery(options =>
+                        {
+                            options.HeaderName = "X-Miningcore-Antiforgery";
+                            options.Cookie.Name = AdminApiController.AntiforgeryCookieName;
+                            options.Cookie.HttpOnly = true;
+                            options.Cookie.SameSite = SameSiteMode.Strict;
+                            options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                        });
 
                         services.AddMvc(options =>
                         {
@@ -213,6 +232,14 @@ public class Program : BackgroundService
                     })
                     .Configure(app =>
                     {
+                        app.UseForwardedHeaders(new ForwardedHeadersOptions
+                        {
+                            ForwardedHeaders = ForwardedHeaders.XForwardedFor |
+                                ForwardedHeaders.XForwardedProto,
+                            ForwardLimit = 1,
+                            KnownProxies = { IPAddress.Loopback, IPAddress.IPv6Loopback },
+                        });
+
                         if(enableApiRateLimiting)
                             app.UseIpRateLimiting();
 
@@ -249,6 +276,30 @@ public class Program : BackgroundService
 
             host = hostBuilder.UseConsoleLifetime().Build();
 
+            // Resolve coin families and reject unsafe payment configurations before Host.RunAsync
+            // starts any payout-capable BackgroundService.
+            var startupContainer = host.Services.GetRequiredService<ILifetimeScope>();
+            var startupCoinTemplates = LoadCoinTemplates(startupContainer);
+            BitcoinPaymentProcessingSafety.ResolveAndValidateEnabledPools(clusterConfig, startupCoinTemplates);
+
+            if(payoutOutboxReconcileOption.HasValue())
+            {
+                try
+                {
+                    await using var scope = host.Services.CreateAsyncScope();
+                    var service = scope.ServiceProvider.GetRequiredService<PayoutOutboxReconciliationService>();
+                    var result = await service.ExecuteFileAsync(payoutOutboxReconcileOption.Value(),
+                        CancellationToken.None);
+                    Console.WriteLine(result);
+                    return;
+                }
+                catch
+                {
+                    Environment.ExitCode = 1;
+                    throw;
+                }
+            }
+
             await PreFlightChecks(host.Services);
 
             await host.RunAsync();
@@ -256,6 +307,7 @@ public class Program : BackgroundService
 
         catch(PoolStartupException ex)
         {
+            Environment.ExitCode = 1;
             if(!string.IsNullOrEmpty(ex.Message))
                 await Console.Error.WriteLineAsync(ex.Message);
 
@@ -264,16 +316,19 @@ public class Program : BackgroundService
 
         catch(JsonException)
         {
+            Environment.ExitCode = 1;
             // ignored
         }
 
         catch(IOException)
         {
+            Environment.ExitCode = 1;
             // ignored
         }
 
         catch(AggregateException ex)
         {
+            Environment.ExitCode = 1;
             if(ex.InnerExceptions.First() is not PoolStartupException)
                 Console.Error.WriteLine(ex);
 
@@ -287,6 +342,7 @@ public class Program : BackgroundService
 
         catch(Exception ex)
         {
+            Environment.ExitCode = 1;
             Console.Error.WriteLine(ex);
 
             await Console.Error.WriteLineAsync("Cluster cannot start. Good Bye!");
@@ -313,9 +369,11 @@ public class Program : BackgroundService
             services.AddHostedService<MetricsPublisher>();
 
         // Payment processing
-        if(clusterConfig.PaymentProcessing?.Enabled == true &&
-           clusterConfig.Pools.Any(x => x.PaymentProcessing?.Enabled == true))
+        if(clusterConfig.PaymentProcessing?.Enabled == true)
+        {
             services.AddHostedService<PayoutManager>();
+            services.AddHostedService<FbPayoutProcessor>();
+        }
         else
             logger.Info("Payment processing is not enabled");
 
@@ -335,6 +393,7 @@ public class Program : BackgroundService
     private static CommandOption dumpConfigOption;
     private static CommandOption shareRecoveryOption;
     private static CommandOption generateSchemaOption;
+    private static CommandOption payoutOutboxReconcileOption;
     private static bool isShareRecoveryMode;
     private static ClusterConfig clusterConfig;
     private static readonly ConcurrentDictionary<string, IMiningPool> pools = new();
@@ -371,7 +430,7 @@ public class Program : BackgroundService
         if(clusterConfig.InstanceId.HasValue)
             logger.Info($"This is cluster node {clusterConfig.InstanceId.Value}{(!string.IsNullOrEmpty(clusterConfig.ClusterName) ? $" [{clusterConfig.ClusterName}]" : string.Empty)}");
 
-        var coinTemplates = LoadCoinTemplates();
+        var coinTemplates = LoadCoinTemplates(container);
         logger.Info($"{coinTemplates.Keys.Count} coins loaded from '{string.Join(", ", clusterConfig.CoinTemplates)}'");
 
         var tasks = clusterConfig.Pools
@@ -406,6 +465,8 @@ public class Program : BackgroundService
             throw new PoolStartupException($"Pool {poolConfig.Id} references undefined coin '{poolConfig.Coin}'", poolConfig.Id);
 
         poolConfig.Template = template;
+
+        BitcoinPaymentProcessingSafety.Validate(poolConfig);
 
         // resolve implementation
         var poolImpl = container.Resolve<IEnumerable<Meta<Lazy<IMiningPool, CoinFamilyAttribute>>>>()
@@ -447,8 +508,12 @@ public class Program : BackgroundService
             return $"{assemblySemVer}-{branchName} [{sha}]";
         }
 
-        else
-            return "unknown";
+        var informationalVersion = assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
+        return !string.IsNullOrWhiteSpace(informationalVersion)
+            ? informationalVersion
+            : assembly.GetName().Version?.ToString() ?? "unknown";
     }
 
     private static void ValidateConfig()
@@ -495,12 +560,55 @@ public class Program : BackgroundService
     private static void DumpParsedConfig(ClusterConfig config)
     {
         Console.WriteLine("\nCurrent configuration as parsed from config file:");
+        Console.WriteLine(SerializeConfigForDump(config));
+    }
 
-        Console.WriteLine(JsonConvert.SerializeObject(config, new JsonSerializerSettings
+    internal static string SerializeConfigForDump(ClusterConfig config)
+    {
+        var serializer = JsonSerializer.Create(new JsonSerializerSettings
         {
             ContractResolver = new CamelCasePropertyNamesContractResolver(),
-            Formatting = Formatting.Indented
-        }));
+        });
+        var root = JObject.FromObject(config, serializer);
+        RedactConfigSecrets(root);
+        return root.ToString(Formatting.Indented);
+    }
+
+    private static void RedactConfigSecrets(JToken token)
+    {
+        if(token is JObject obj)
+        {
+            foreach(var property in obj.Properties().ToArray())
+            {
+                if(IsSecretConfigProperty(property.Name))
+                    property.Value = "[REDACTED]";
+                else
+                    RedactConfigSecrets(property.Value);
+            }
+        }
+        else if(token is JArray array)
+        {
+            foreach(var child in array)
+                RedactConfigSecrets(child);
+        }
+    }
+
+    private static bool IsSecretConfigProperty(string name)
+    {
+        var normalized = new string(name.Where(char.IsLetterOrDigit)
+            .Select(char.ToLowerInvariant).ToArray());
+        return normalized.EndsWith("user", StringComparison.Ordinal) ||
+            normalized.Contains("credential", StringComparison.Ordinal) ||
+            normalized.Contains("authorization", StringComparison.Ordinal) ||
+            normalized.Contains("cookie", StringComparison.Ordinal) ||
+            normalized.Contains("password", StringComparison.Ordinal) ||
+            normalized.Contains("passphrase", StringComparison.Ordinal) ||
+            normalized.Contains("secret", StringComparison.Ordinal) ||
+            normalized.Contains("token", StringComparison.Ordinal) ||
+            normalized.Contains("apikey", StringComparison.Ordinal) ||
+            normalized.Contains("privatekey", StringComparison.Ordinal) ||
+            normalized.Contains("encryptionkey", StringComparison.Ordinal) ||
+            normalized.Contains("connectionstring", StringComparison.Ordinal);
     }
 
     private static void GenerateJsonConfigSchema()
@@ -545,6 +653,9 @@ public class Program : BackgroundService
         dumpConfigOption = app.Option("-dc|--dumpconfig", "Dump the configuration (useful for trouble-shooting typos in the config file)",CommandOptionType.NoValue);
         shareRecoveryOption = app.Option("-rs", "Import lost shares using existing recovery file", CommandOptionType.SingleValue);
         generateSchemaOption = app.Option("-gcs|--generate-config-schema <outputfile>", "Generate JSON schema from configuration options", CommandOptionType.SingleValue);
+        payoutOutboxReconcileOption = app.Option("--payout-outbox-reconcile <requestfile>",
+            "Apply one exact payout-outbox CAS reconciliation request without starting the cluster",
+            CommandOptionType.SingleValue);
         app.HelpOption("-? | -h | --help");
 
         app.Execute(args);
@@ -948,7 +1059,7 @@ public class Program : BackgroundService
 
         connectionString.Append($"CommandTimeout={pgConfig.CommandTimeout ?? 300};");
 
-        logger.Debug(()=> $"Using postgres connection string: {connectionString}");
+        logger.Debug(() => $"Using postgres database {pgConfig.Database} on {pgConfig.Host}:{pgConfig.Port} as {pgConfig.User}");
 
         // register connection factory
         builder.RegisterInstance(new PgConnectionFactory(connectionString.ToString()))
@@ -975,7 +1086,7 @@ public class Program : BackgroundService
             .SingleInstance();
     }
 
-    private Dictionary<string, CoinTemplate> LoadCoinTemplates()
+    private static Dictionary<string, CoinTemplate> LoadCoinTemplates(IComponentContext context)
     {
         var basePath = Path.GetDirectoryName(Assembly.GetEntryAssembly().Location);
         var defaultTemplates = Path.Combine(basePath, "coins.json");
@@ -988,7 +1099,7 @@ public class Program : BackgroundService
         .Concat(clusterConfig.CoinTemplates != null ? clusterConfig.CoinTemplates.Where(x => x != defaultTemplates) : Array.Empty<string>())
         .ToArray();
 
-        return CoinTemplateLoader.Load(container, clusterConfig.CoinTemplates);
+        return CoinTemplateLoader.Load(context, clusterConfig.CoinTemplates);
     }
 
     private static void UseIpWhiteList(IApplicationBuilder app, bool defaultToLoopback, string[] locations, string[] whitelist)

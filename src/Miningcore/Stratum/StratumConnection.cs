@@ -82,6 +82,7 @@ public class StratumConnection
     private readonly IWorkerConnectionTracker workerTracker;
     private readonly string poolId;
     private readonly int poolPort;
+    private readonly Queue<DateTime> authorizeAttempts = new();
 
     public string Miner { get; private set; } = string.Empty;
     public string Worker { get; private set; } = string.Empty;
@@ -140,7 +141,7 @@ public class StratumConnection
                     {
                         ServerCertificate = cert,
                         ClientCertificateRequired = false,
-                        EnabledSslProtocols = SslProtocols.Tls11 | SslProtocols.Tls12 | SslProtocols.Tls13,
+                        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                         CertificateRevocationCheckMode = X509RevocationMode.NoCheck
                     }, cts.Token);
 
@@ -220,6 +221,31 @@ public class StratumConnection
         Worker = worker ?? string.Empty;
 
         workerTracker?.SetIdentity(poolId, ConnectionId, Miner, Worker);
+    }
+
+    public void SetMiningState(MiningDifficultyMode mode, double difficulty) =>
+        workerTracker?.SetMiningState(poolId, ConnectionId, mode, difficulty);
+
+    public void UpdateDifficulty(double difficulty) =>
+        workerTracker?.UpdateDifficulty(poolId, ConnectionId, difficulty);
+
+    public void RecordShare(bool accepted) =>
+        workerTracker?.RecordShare(poolId, ConnectionId, accepted);
+
+    public bool TryRegisterAuthorizeAttempt(DateTime now, int maxAttempts, TimeSpan window)
+    {
+        lock(authorizeAttempts)
+        {
+            var threshold = now - window;
+            while(authorizeAttempts.Count > 0 && authorizeAttempts.Peek() <= threshold)
+                authorizeAttempts.Dequeue();
+
+            if(authorizeAttempts.Count >= maxAttempts)
+                return false;
+
+            authorizeAttempts.Enqueue(now);
+            return true;
+        }
     }
 
     public Task RespondAsync<T>(T payload, object id)

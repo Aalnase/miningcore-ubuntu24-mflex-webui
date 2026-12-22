@@ -57,13 +57,23 @@ public class ApiPoolPaymentProcessingConfig
     public IDictionary<string, object> Extra { get; set; }
 }
 
+public class ApiPoolEndpoint
+{
+    public string ListenAddress { get; set; }
+    public string Name { get; set; }
+    public double Difficulty { get; set; }
+    public VarDiffConfig VarDiff { get; set; }
+    public bool Tls { get; set; }
+    public bool TlsAuto { get; set; }
+}
+
 public partial class PoolInfo
 {
     // Configuration Properties directly mapping to PoolConfig (omitting security relevant fields)
     public string Id { get; set; }
 
     public ApiCoinConfig Coin { get; set; }
-    public Dictionary<int, PoolEndpoint> Ports { get; set; }
+    public Dictionary<int, ApiPoolEndpoint> Ports { get; set; }
     public ApiPoolPaymentProcessingConfig PaymentProcessing { get; set; }
     public PoolShareBasedBanningConfig ShareBasedBanning { get; set; }
     public int ClientConnectionTimeout { get; set; }

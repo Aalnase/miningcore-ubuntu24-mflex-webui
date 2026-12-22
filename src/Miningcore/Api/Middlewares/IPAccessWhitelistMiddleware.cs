@@ -24,7 +24,8 @@ public class IPAccessWhitelistMiddleware
 
     public async Task Invoke(HttpContext context)
     {
-        if(locations.Any(x => context.Request.Path.Value.StartsWith(x)))
+        if(locations.Any(x => context.Request.Path.StartsWithSegments(x,
+            StringComparison.OrdinalIgnoreCase)))
         {
             var remoteAddress = context.Connection.RemoteIpAddress;
             if(!whitelist.Any(x => x.Equals(remoteAddress)))

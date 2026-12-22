@@ -81,6 +81,9 @@ public class AutofacModule : Module
             .As<Miningcore.Stratum.IWorkerConnectionTracker>()
             .SingleInstance();
 
+        builder.RegisterType<Blockchain.Bitcoin.Configuration.FbRuntimeActivationState>()
+            .SingleInstance();
+
         builder.RegisterType<IntegratedBanManager>()
             .Keyed<IBanManager>(BanManagerKind.Integrated)
             .SingleInstance();
@@ -139,6 +142,10 @@ public class AutofacModule : Module
         builder.RegisterType<PayoutManager>()
             .SingleInstance();
 
+        builder.RegisterType<BitcoinPayoutOutboxBroadcastVerifier>()
+            .As<IPayoutOutboxBroadcastVerifier>();
+        builder.RegisterType<PayoutOutboxReconciliationService>();
+
         builder.RegisterType<ShareRecorder>()
             .SingleInstance();
 
@@ -193,6 +200,7 @@ public class AutofacModule : Module
         // Bitcoin and family
 
         builder.RegisterType<BitcoinJobManager>();
+        builder.RegisterType<AuxPowCandidateSubmitter>();
 
         //////////////////////
         // Conceal

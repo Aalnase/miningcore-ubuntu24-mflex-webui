@@ -105,7 +105,8 @@ public abstract class PayoutHandlerBase
         return blockRewardRemaining;
     }
 
-    protected async Task PersistPaymentsAsync(Balance[] balances, string transactionConfirmation)
+    protected async Task PersistPaymentsAsync(Balance[] balances, string transactionConfirmation,
+        Func<IDbConnection, IDbTransaction, Task> finalize = null)
     {
         Contract.RequiresNonNull(balances);
         Contract.Requires<ArgumentException>(!string.IsNullOrEmpty(transactionConfirmation));
@@ -140,6 +141,9 @@ public abstract class PayoutHandlerBase
                         logger.Info(() => $"[{LogCategory}] Resetting balance of {balance.Address}");
                         await balanceRepo.AddAmountAsync(con, tx, poolConfig.Id, balance.Address, -balance.Amount, "Balance reset after payment");
                     }
+
+                    if(finalize != null)
+                        await finalize(con, tx);
                 });
             });
         }

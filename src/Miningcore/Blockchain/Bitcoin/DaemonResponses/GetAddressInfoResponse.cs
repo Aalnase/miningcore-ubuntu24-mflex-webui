@@ -24,4 +24,16 @@ public class AddressInfo
 
     [JsonProperty("iswitness")]
     public bool IsWitness { get; set; }
+
+    [JsonProperty("desc")]
+    public string Descriptor { get; set; }
+
+    [JsonProperty("parent_desc")]
+    public string ParentDescriptor { get; set; }
+
+    [JsonProperty("hdseedid")]
+    public string HdSeedId { get; set; }
+
+    [JsonProperty("hdmasterfingerprint")]
+    public string HdMasterFingerprint { get; set; }
 }

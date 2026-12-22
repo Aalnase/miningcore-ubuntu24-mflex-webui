@@ -145,11 +145,13 @@ public static class BitcoinCommands
     public const string GetPeerInfo = "getpeerinfo";
     public const string ValidateAddress = "validateaddress";
     public const string GetAddressInfo = "getaddressinfo";
+    public const string GetWalletInfo = "getwalletinfo";
     public const string GetBlockTemplate = "getblocktemplate";
     public const string GetBlockSubsidy = "getblocksubsidy";
     public const string SubmitBlock = "submitblock";
     public const string GetBlockchainInfo = "getblockchaininfo";
     public const string GetBlock = "getblock";
+    public const string GetBlockHash = "getblockhash";
     public const string GetTransaction = "gettransaction";
     public const string SendMany = "sendmany";
     public const string SendToAddress = "sendtoaddress";
