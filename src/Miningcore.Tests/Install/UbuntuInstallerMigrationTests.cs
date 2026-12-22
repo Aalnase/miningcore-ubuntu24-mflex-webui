@@ -315,9 +315,11 @@ public class UbuntuInstallerMigrationTests
 
         Assert.DoesNotContain("WHERE poolid = '${ACCOUNTING_POOL_ID}'", watchdog,
             StringComparison.Ordinal);
+        Assert.DoesNotContain("'${POOL_ID}'", watchdog, StringComparison.Ordinal);
+        Assert.Contains("-v pool_id=\"$POOL_ID\"", watchdog, StringComparison.Ordinal);
         Assert.Contains("-v accounting_pool_id=\"$ACCOUNTING_POOL_ID\"", watchdog,
             StringComparison.Ordinal);
-        Assert.Contains("WHERE poolid = :'accounting_pool_id'", watchdog,
+        Assert.Contains("WHERE poolid IN (:'pool_id', :'accounting_pool_id')", watchdog,
             StringComparison.Ordinal);
         Assert.Contains("<<'SQL'", watchdog, StringComparison.Ordinal);
     }
