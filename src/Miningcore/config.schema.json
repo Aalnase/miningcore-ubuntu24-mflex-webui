@@ -161,6 +161,24 @@
             "null"
           ]
         },
+        "tlsHandshakeFailureThreshold": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tlsHandshakeFailureWindow": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tlsHandshakeBanTime": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "manager": {
           "type": [
             "string",

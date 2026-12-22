@@ -28,6 +28,8 @@ namespace Miningcore.Stratum;
 public abstract class StratumServer
 {
     private readonly StratumConnectionRateLimiter connectionRateLimiter = new();
+    // shared by all pools: the ban manager is process-wide as well
+    private static readonly TlsHandshakeFailureTracker tlsHandshakeFailures = new();
     protected StratumServer(
         IComponentContext ctx,
         IMessageBus messageBus,
@@ -255,12 +257,7 @@ public abstract class StratumServer
             case AuthenticationException authEx:
                 // junk received (SSL handshake)
                 logger.Error(() => $"[{connection.ConnectionId}] Connection json error: {authEx.Message}");
-
-                if(clusterConfig.Banning?.BanOnJunkReceive.HasValue == false || clusterConfig.Banning?.BanOnJunkReceive == true)
-                {
-                    logger.Info(() => $"[{connection.ConnectionId}] Banning client for failing SSL handshake");
-                    banManager?.Ban(connection.RemoteEndpoint.Address, TimeSpan.FromMinutes(3));
-                }
+                OnTlsHandshakeFailure(connection);
                 break;
 
             case IOException ioEx:
@@ -268,13 +265,7 @@ public abstract class StratumServer
                 logger.Error(() => $"[{connection.ConnectionId}] Connection json error: {ioEx.Message}");
 
                 if(ioEx.Source == "System.Net.Security")
-                {
-                    if(clusterConfig.Banning?.BanOnJunkReceive.HasValue == false || clusterConfig.Banning?.BanOnJunkReceive == true)
-                    {
-                        logger.Info(() => $"[{connection.ConnectionId}] Banning client for failing SSL handshake");
-                        banManager?.Ban(connection.RemoteEndpoint.Address, TimeSpan.FromMinutes(3));
-                    }
-                }
+                    OnTlsHandshakeFailure(connection);
                 break;
 
             case ObjectDisposedException:
@@ -296,6 +287,26 @@ public abstract class StratumServer
         }
 
         UnregisterConnection(connection);
+    }
+
+    private void OnTlsHandshakeFailure(StratumConnection connection)
+    {
+        var banning = clusterConfig.Banning;
+
+        if(banning?.BanOnJunkReceive.HasValue == true && banning.BanOnJunkReceive == false)
+            return;
+
+        var threshold = TlsHandshakeFailureTracker.EffectiveThreshold(banning?.TlsHandshakeFailureThreshold);
+        var window = TlsHandshakeFailureTracker.EffectiveWindow(banning?.TlsHandshakeFailureWindow);
+
+        if(tlsHandshakeFailures.RegisterFailure(connection.RemoteEndpoint.Address, clock.Now, threshold, window))
+        {
+            var banTime = TlsHandshakeFailureTracker.EffectiveBanTime(banning?.TlsHandshakeBanTime);
+            logger.Info(() => $"[{connection.ConnectionId}] Banning client for failing SSL handshake {threshold}x within {window.TotalMinutes:0.#} min");
+            banManager?.Ban(connection.RemoteEndpoint.Address, banTime);
+        }
+        else
+            logger.Info(() => $"[{connection.ConnectionId}] Failed SSL handshake (not banned, threshold {threshold} within {window.TotalMinutes:0.#} min)");
     }
 
     protected void OnConnectionComplete(StratumConnection connection)

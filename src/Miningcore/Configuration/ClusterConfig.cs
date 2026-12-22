@@ -1153,6 +1153,22 @@ public class ClusterBanningConfig
     /// Ban clients sending invalid logins
     /// </summary>
     public bool? BanOnLoginFailure { get; set; }
+
+    /// <summary>
+    /// Failed TLS handshakes from one IP within TlsHandshakeFailureWindow before that IP is banned
+    /// (default 5; 1 = ban on the first failure, the legacy behaviour)
+    /// </summary>
+    public int? TlsHandshakeFailureThreshold { get; set; }
+
+    /// <summary>
+    /// Sliding window in seconds for counting failed TLS handshakes (default 600)
+    /// </summary>
+    public int? TlsHandshakeFailureWindow { get; set; }
+
+    /// <summary>
+    /// Ban duration in seconds after too many failed TLS handshakes (default 180)
+    /// </summary>
+    public int? TlsHandshakeBanTime { get; set; }
 }
 
 public partial class PoolShareBasedBanningConfig
