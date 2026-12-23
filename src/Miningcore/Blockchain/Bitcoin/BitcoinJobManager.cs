@@ -148,6 +148,8 @@ private static AuxPowConfig ReadAuxPowConfig(object extraObj)
             RewardAddress = S("rewardAddress", "RewardAddress"),
             ChainId = I(1, "chainId", "ChainId"),
             ChainMerkleNonce = I(0, "chainMerkleNonce", "ChainMerkleNonce"),
+            StartupWaitSeconds = tok.SelectToken("startupWaitSeconds") is { Type: not JTokenType.Null } sw &&
+                int.TryParse(sw.ToString(), out var swv) ? swv : null,
             FbFirstPayouts = (tok.SelectToken("fbFirstPayouts") ?? tok.SelectToken("FbFirstPayouts"))
                 ?.ToObject<FbFirstPayoutConfig>(),
         };
@@ -473,66 +475,104 @@ private static AuxPowConfig ReadAuxPowConfig(object extraObj)
                     $"Pool {poolConfig.Id}: durable AuxPoW candidate persistence is unavailable",
                     poolConfig.Id);
 
-            var startupTemplate = await CreateAuxPowBlockAsync(ct);
-            var networkId = await ExecuteAuxPowRpcAsync<string>("getblockhash", new object[] { 0 }, ct);
-            var parentNetworkResponse = await rpc.ExecuteAsync<string>(logger, "getblockhash", ct,
-                new object[] { 0 });
-            try
-            {
-                auxPowNetworkId = AuxPowRecoveryPolicy.NormalizeNetworkId(networkId);
-                auxPowDaemonId = AuxPowRecoveryPolicy.NormalizeDaemonId(auxPowConfig.RpcUrl);
-                if(parentNetworkResponse.Error != null || string.IsNullOrWhiteSpace(parentNetworkResponse.Response))
-                    throw new InvalidOperationException("parent network genesis probe failed");
-                parentNetworkId = AuxPowRecoveryPolicy.NormalizeIdentityHash(parentNetworkResponse.Response,
-                    "parent network");
-                parentDaemonId = AuxPowRecoveryPolicy.CreateDaemonSetId(poolConfig.Daemons.Select(daemon =>
+            AuxPowBlockTemplate startupTemplate = null;
+            var maxWait = AuxPowStartupRetry.EffectiveMaxWait(auxPowConfig.StartupWaitSeconds);
+            var notReady = await AuxPowStartupRetry.WaitUntilReadyAsync(
+                async (_, token) =>
                 {
-                    var builder = new UriBuilder(daemon.Ssl ? Uri.UriSchemeHttps : Uri.UriSchemeHttp,
-                        daemon.Host, daemon.Port)
-                    {
-                        Path = daemon.HttpPath?.Trim('/') ?? string.Empty,
-                    };
-                    return builder.Uri.AbsoluteUri;
-                }));
-            }
-            catch(InvalidOperationException ex)
-            {
-                throw new PoolStartupException(
-                    $"Pool {poolConfig.Id}: AuxPoW child-network genesis probe failed: {ex.Message}",
-                    poolConfig.Id);
-            }
+                    startupTemplate = null;
+                    return await ProbeAuxPowStartupAsync(t => startupTemplate = t, token);
+                },
+                AuxPowStartupRetry.DefaultInterval, maxWait, Task.Delay, () => clock.Now,
+                (attempt, reason, waited) => logger.Warn(() =>
+                    $"AuxPoW {auxPowConfig.Coin ?? "aux"} child not ready yet ({reason}); attempt {attempt}, " +
+                    $"waiting {waited.TotalMinutes:0.#}/{maxWait.TotalMinutes:0.#} min before giving up"),
+                ct);
 
-            if(FbPayoutRoutingConfigured)
-            {
-                try
-                {
-                    var payoutAddress = await ExecuteAuxPowRpcAsync<AddressInfo>("getaddressinfo",
-                        new object[] { auxPowConfig.RewardAddress }, ct);
-                    var payoutWallet = await ExecuteAuxPowRpcAsync<BitcoinWalletInfo>("getwalletinfo",
-                        Array.Empty<object>(), ct);
-                    _ = PayoutSideEffectIdentityPolicy.Create(auxPowNetworkId, auxPowDaemonId,
-                        auxPowConfig.RewardAddress, payoutAddress, payoutWallet);
-                }
-                catch(Exception ex)
-                {
-                    throw new PoolStartupException(
-                        $"Pool {poolConfig.Id}: FB payout wallet ownership probe failed: {ex.Message}",
-                        poolConfig.Id);
-                }
-            }
-
-            var known = startupTemplate == null
-                ? null
-                : await IsAuxPowBlockKnownAsync(startupTemplate.Hash, ct);
-            if(!AuxPowRecoveryPolicy.IsRpcStartupProbeReady(startupTemplate != null, known))
+            if(notReady != null)
                 throw new PoolStartupException(
-                    $"Pool {poolConfig.Id}: AuxPoW createauxblock/getblockheader startup probe failed",
+                    $"Pool {poolConfig.Id}: AuxPoW child not ready after {maxWait.TotalMinutes:0.#} min: {notReady}",
                     poolConfig.Id);
 
             currentAuxPowTemplate = startupTemplate;
 
             _ = Task.Run(() => RunAuxPowRecoveryLoopAsync(ct), CancellationToken.None);
         }
+    }
+
+    /// <summary>
+    /// One AuxPoW startup probe. Returns null when the child is ready, a reason string for transient
+    /// conditions (daemon unreachable, loading, wallet not loaded yet) and throws for hard failures.
+    /// </summary>
+    private async Task<string> ProbeAuxPowStartupAsync(Action<AuxPowBlockTemplate> setTemplate, CancellationToken ct)
+    {
+        var template = await CreateAuxPowBlockAsync(ct);   // chain-id mismatch throws (hard failure)
+        if(template == null)
+            return "createauxblock returned no template";
+
+        var networkId = await ExecuteAuxPowRpcAsync<string>("getblockhash", new object[] { 0 }, ct);
+        if(string.IsNullOrWhiteSpace(networkId))
+            return "child getblockhash(0) unavailable";
+
+        var parentNetworkResponse = await rpc.ExecuteAsync<string>(logger, "getblockhash", ct, new object[] { 0 });
+        if(parentNetworkResponse.Error != null || string.IsNullOrWhiteSpace(parentNetworkResponse.Response))
+            return "parent getblockhash(0) unavailable";
+
+        try
+        {
+            auxPowNetworkId = AuxPowRecoveryPolicy.NormalizeNetworkId(networkId);
+            auxPowDaemonId = AuxPowRecoveryPolicy.NormalizeDaemonId(auxPowConfig.RpcUrl);
+            parentNetworkId = AuxPowRecoveryPolicy.NormalizeIdentityHash(parentNetworkResponse.Response,
+                "parent network");
+            parentDaemonId = AuxPowRecoveryPolicy.CreateDaemonSetId(poolConfig.Daemons.Select(daemon =>
+            {
+                var builder = new UriBuilder(daemon.Ssl ? Uri.UriSchemeHttps : Uri.UriSchemeHttp,
+                    daemon.Host, daemon.Port)
+                {
+                    Path = daemon.HttpPath?.Trim('/') ?? string.Empty,
+                };
+                return builder.Uri.AbsoluteUri;
+            }));
+        }
+        catch(InvalidOperationException ex)
+        {
+            throw new PoolStartupException(
+                $"Pool {poolConfig.Id}: AuxPoW child-network genesis probe failed: {ex.Message}",
+                poolConfig.Id);
+        }
+
+        if(FbPayoutRoutingConfigured)
+        {
+            var payoutAddress = await ExecuteAuxPowRpcAsync<AddressInfo>("getaddressinfo",
+                new object[] { auxPowConfig.RewardAddress }, ct);
+            var payoutWallet = await ExecuteAuxPowRpcAsync<BitcoinWalletInfo>("getwalletinfo",
+                Array.Empty<object>(), ct);
+            if(payoutAddress == null || payoutWallet == null)
+                return "FB payout wallet not loaded yet";
+
+            try
+            {
+                _ = PayoutSideEffectIdentityPolicy.Create(auxPowNetworkId, auxPowDaemonId,
+                    auxPowConfig.RewardAddress, payoutAddress, payoutWallet);
+            }
+            catch(Exception ex)
+            {
+                throw new PoolStartupException(
+                    $"Pool {poolConfig.Id}: FB payout wallet ownership probe failed: {ex.Message}",
+                    poolConfig.Id);
+            }
+        }
+
+        var known = await IsAuxPowBlockKnownAsync(template.Hash, ct);
+        if(known == null)
+            return "getblockheader probe inconclusive";
+        if(!AuxPowRecoveryPolicy.IsRpcStartupProbeReady(true, known))
+            throw new PoolStartupException(
+                $"Pool {poolConfig.Id}: AuxPoW createauxblock/getblockheader startup probe failed",
+                poolConfig.Id);
+
+        setTemplate(template);
+        return null;
     }
 
     protected override async Task<(bool IsNew, bool Force)> UpdateJob(CancellationToken ct, bool forceUpdate, string via = null, string json = null)

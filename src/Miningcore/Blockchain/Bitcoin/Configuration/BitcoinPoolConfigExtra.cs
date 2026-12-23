@@ -58,6 +58,13 @@ public class AuxPowConfig
     public string RewardAddress { get; set; }
     public int ChainId { get; set; } = 1;
     public int ChainMerkleNonce { get; set; } = 0;
+
+    /// <summary>
+    /// How long pool startup waits for the AuxPoW child daemon to become ready (seconds, default 1800;
+    /// 0 = single attempt, the legacy behaviour)
+    /// </summary>
+    public int? StartupWaitSeconds { get; set; }
+
     public FbFirstPayoutConfig FbFirstPayouts { get; set; }
 }
 
