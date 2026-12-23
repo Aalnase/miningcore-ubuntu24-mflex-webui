@@ -46,6 +46,7 @@ public sealed class FbPayoutProcessor : BackgroundService
         public string BlockHash { get; init; }
         public long CoinbaseValue { get; init; }
         public string RewardSnapshot { get; init; }
+        public DateTime Created { get; init; }
     }
 
     private sealed record FbContext(PoolConfig Pool, AuxPowConfig Aux, FbFirstPayoutConfig Config,
@@ -149,6 +150,8 @@ public sealed class FbPayoutProcessor : BackgroundService
             throw new InvalidOperationException("FB minimum payout must be positive");
         if(context.Config.MinimumPayout != FbPayoutPolicy.MinimumPayout)
             throw new InvalidOperationException("FB minimum payout must be exactly 1 FB");
+        if(context.Config.PoolFeePercent is < 0m or >= 100m)
+            throw new InvalidOperationException("FB poolFeePercent must be between 0 and 100");
         if(!context.Config.MinersPayTxFees)
             throw new InvalidOperationException("FB payouts currently require minersPayTxFees to preserve reward accounting");
     }
@@ -172,7 +175,7 @@ public sealed class FbPayoutProcessor : BackgroundService
         using(var con = await cf.OpenConnectionAsync())
         {
             const string sql = @"SELECT poolid, blockhash, coinbasevalue AS CoinbaseValue,
-                    rewardsnapshot::text AS RewardSnapshot
+                    rewardsnapshot::text AS RewardSnapshot, created AS Created
                 FROM auxpow_candidates
                 WHERE poolid = @poolId AND status = 'accepted'
                     AND NULLIF(BTRIM(rewardsnapshot ->> 'FbAddress'), '') IS NOT NULL
@@ -219,7 +222,13 @@ public sealed class FbPayoutProcessor : BackgroundService
             if(!FbPayoutPolicy.MatchesWalletReward(row.CoinbaseValue, transaction.Amount))
                 throw new InvalidOperationException($"FB candidate {row.BlockHash} reward does not match its wallet coinbase transaction");
 
-            var amount = FbPayoutPolicy.ToCoins(row.CoinbaseValue);
+            // pool fee by FB block discovery time; the fee part simply stays in the pool's FB wallet
+            var feePercent = PoolFeeSchedule.FbFeePercent(context.Config, row.Created);
+            var amount = feePercent == 0m
+                ? FbPayoutPolicy.ToCoins(row.CoinbaseValue)
+                : PoolFeeSchedule.FbNetCoins(row.CoinbaseValue, feePercent);
+            if(amount <= 0m)
+                continue;
             if(!context.Pool.Enabled ||
                 !context.Pool.PaymentProcessing.TryAcquireExecutionLease(paymentGeneration, out var creditLease))
                 return;
@@ -238,7 +247,8 @@ public sealed class FbPayoutProcessor : BackgroundService
                 }, isolation: System.Data.IsolationLevel.Serializable);
             }
 
-            logger.Info($"Credited {amount.ToString("G29", CultureInfo.InvariantCulture)} FB from {row.BlockHash} to durable miner accounting");
+            logger.Info($"Credited {amount.ToString("G29", CultureInfo.InvariantCulture)} FB from {row.BlockHash} to durable miner accounting" +
+                (feePercent > 0m ? $" ({feePercent.ToString("G29", CultureInfo.InvariantCulture)}% pool fee kept)" : string.Empty));
         }
     }
 

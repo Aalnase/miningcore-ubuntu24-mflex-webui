@@ -782,6 +782,19 @@
         "percentage": {
           "type": "number"
         },
+        "previousPercentage": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "percentageEffectiveFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
         "type": {
           "type": [
             "string",

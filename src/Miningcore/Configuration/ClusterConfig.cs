@@ -1322,6 +1322,16 @@ public class RewardRecipient
     public decimal Percentage { get; set; }
 
     /// <summary>
+    /// Percentage for blocks found before PercentageEffectiveFrom (fee changes apply by block discovery time)
+    /// </summary>
+    public decimal? PreviousPercentage { get; set; }
+
+    /// <summary>
+    /// UTC time from which Percentage applies; blocks found earlier use PreviousPercentage
+    /// </summary>
+    public DateTime? PercentageEffectiveFrom { get; set; }
+
+    /// <summary>
     /// Optional recipient type
     /// </summary>
     public string Type { get; set; }

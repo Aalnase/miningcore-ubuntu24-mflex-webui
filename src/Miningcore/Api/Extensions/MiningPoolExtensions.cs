@@ -28,7 +28,7 @@ public static class MiningPoolExtensions
             poolInfo.AddressInfoLink = string.Format(addressInfobaseUrl, poolInfo.Address);
 
         // pool fees
-        poolInfo.PoolFeePercent = poolConfig.RewardRecipients != null ? (float) poolConfig.RewardRecipients.Sum(x => x.Percentage) : 0;
+        poolInfo.PoolFeePercent = poolConfig.RewardRecipients != null ? (float) poolConfig.RewardRecipients.Sum(x => Payments.PoolFeeSchedule.RecipientPercentage(x, DateTime.UtcNow)) : 0;
 
         // strip security critical stuff
         if(poolInfo.PaymentProcessing.Extra != null)

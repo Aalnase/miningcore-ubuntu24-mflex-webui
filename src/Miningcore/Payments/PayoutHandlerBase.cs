@@ -87,9 +87,14 @@ public abstract class PayoutHandlerBase
         var blockRewardRemaining = block.Reward;
 
         // Distribute funds to configured reward recipients
-        foreach(var recipient in poolConfig.RewardRecipients.Where(x => x.Percentage > 0))
+        foreach(var recipient in poolConfig.RewardRecipients)
         {
-            var amount = block.Reward * (recipient.Percentage / 100.0m);
+            // fee changes apply by the time the block was found, not when it is confirmed
+            var percentage = PoolFeeSchedule.RecipientPercentage(recipient, block.Created);
+            if(percentage <= 0)
+                continue;
+
+            var amount = block.Reward * (percentage / 100.0m);
             var address = recipient.Address;
 
             blockRewardRemaining -= amount;

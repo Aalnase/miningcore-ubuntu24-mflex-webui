@@ -77,4 +77,14 @@ public class FbFirstPayoutConfig
     public int PaymentConfirmations { get; set; } = 1;
     public int SettlementIntervalSeconds { get; set; } = 60;
     public bool MinersPayTxFees { get; set; } = true;
+
+    /// <summary>
+    /// Pool fee in percent kept from each FB merged-mining reward (default 0 = credited in full)
+    /// </summary>
+    public decimal? PoolFeePercent { get; set; }
+
+    /// <summary>
+    /// UTC time from which PoolFeePercent applies; FB blocks found earlier are credited in full
+    /// </summary>
+    public DateTime? PoolFeeEffectiveFrom { get; set; }
 }
