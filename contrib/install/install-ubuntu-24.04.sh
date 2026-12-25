@@ -2852,7 +2852,7 @@ print(name, cookie, request, sep="\n")
       request_token="${tokens[2]}"
       if ! response="$(curl --fail --silent --show-error --max-time 15 \
           -H "Cookie: $cookie_name=$cookie_token" \
-          -H "RequestVerificationToken: $request_token" -H 'Content-Type: application/json' \
+          -H "X-Miningcore-Antiforgery: $request_token" -H 'Content-Type: application/json' \
           --data-binary "{\"configSha256\":\"$UPGRADE_FINAL_CONFIG_SHA256\"}" \
           http://127.0.0.1:4000/api/admin/upgrade/activate-committed-config)"; then
         echo "Miningcore rejected committed runtime payout activation" >&2
