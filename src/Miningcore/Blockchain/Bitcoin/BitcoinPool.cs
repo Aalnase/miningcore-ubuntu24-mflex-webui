@@ -40,8 +40,10 @@ public class BitcoinPool : PoolBase
         NicehashService nicehashService) :
         base(ctx, serializerSettings, cf, statsRepo, mapper, clock, messageBus, rmsm, nicehashService)
     {
+        personalRecords = ctx.ResolveOptional<PersonalRecords>();
     }
 
+    private readonly PersonalRecords personalRecords;
     protected object currentJobParams;
     protected BitcoinJobManager manager;
 
@@ -487,6 +489,7 @@ private object CreateWorkerJob(StratumConnection connection, bool cleanJob)
             // update client stats
             context.Stats.ValidShares++;
             connection.RecordShare(true);
+            personalRecords?.Accept(share);
 
             await UpdateVarDiffAsync(connection, false, ct);
         }

@@ -351,6 +351,7 @@ public class Program : BackgroundService
 
     private static void ConfigureBackgroundServices(IServiceCollection services)
     {
+        PersonalRecords.Register(services, Environment.GetEnvironmentVariable("MININGCORE_PERSONAL_RECORDS_DIR"));
         services.AddHostedService<NotificationService>();
         services.AddHostedService<BtStreamReceiver>();
 

@@ -48,6 +48,9 @@ public class Share
     [ProtoMember(8)]
     public double Difficulty { get; set; }
 
+    // Local telemetry only. Never part of accounting, relay or recovery payloads.
+    internal double ActualDifficulty { get; init; }
+
     /// <summary>
     /// Block this share refers to
     /// </summary>

@@ -33,6 +33,11 @@ public class BitcoinJobTests : TestBase
         Assert.Equal("00000056300e9fd18624edd7eaa8bcd6c8466d7eb8cf91b4e60f9d35fa97f504", share.BlockHash);
         Assert.Equal("000000204b0e40a0b523ec3d00fc1a7cee084165a111646b9b35e50936ada1861a0100000362a84c2b4b2e530ec640e2a7f85e05da2c42c8e3645a5bbc2245e74ec1ae967457446371d7011e756703510103000500010000000000000000000000000000000000000000000000000000000000000000ffffffff1d03b66a0c04745744630060000001010000000a4d696e696e67636f7265000000000241016d40000000001976a91464f2b2b84f62d68a2cd7f7f5fb2b5aa75ef716d788ac2c56f32a000000001976a9141a9cab092e161f3822af4b27f4f33051dbb7d32088ac00000000460200b66a0c00fbab6816312c05803d026cce30fec0332c059f66e421ab0bf65b96ea9efb8a22e12cfc31666208b47a006e5b74f95a4c0797b6bc620ea1cc07cb53616e547302", blockHex);
         Assert.Equal(813750, share.BlockHeight);
+        var hash = System.Numerics.BigInteger.Parse(share.BlockHash, System.Globalization.NumberStyles.HexNumber);
+        var expected = (double) BitcoinConstants.Diff1 / (double) hash;
+        Assert.Equal(expected, share.ActualDifficulty, 10);
+        Assert.Equal(0.01 / ((BitcoinTemplate) ModuleInitializer.CoinTemplates["dash"]).ShareMultiplier, share.Difficulty);
+        Assert.DoesNotContain("ActualDifficulty", JsonConvert.SerializeObject(share));
         Assert.True(share.IsBlockCandidate);
     }
 

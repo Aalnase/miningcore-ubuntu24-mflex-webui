@@ -527,6 +527,9 @@ public class BitcoinJob
             BlockHeight = BlockTemplate.Height,
             NetworkDifficulty = Difficulty,
             Difficulty = stratumDifficulty / shareMultiplier,
+            // Match Target.Difficulty units even for a custom Stratum diff-one.
+            ActualDifficulty = shareDiff / shareMultiplier *
+                (coin.Diff1 == null ? 1d : (double) BitcoinConstants.Diff1 / (double) diff1),
         };
 
         string blockHex = null;

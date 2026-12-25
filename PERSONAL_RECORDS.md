@@ -1,0 +1,11 @@
+# Private accepted-share records (Linux, disabled by default)
+
+Set `MININGCORE_PERSONAL_RECORDS_DIR` in the root-controlled service environment only after release review. Use a canonical absolute, dedicated local directory outside any served or published tree. Pre-create it as the Miningcore service user, mode 0700, under trusted non-writable ancestors without symlinks. One writer process per directory; do not let anyone replace path components or edit snapshots while running. Restrict backups and monitor disk/inodes (one file per observed identity); prefer a separate quota. Unset the variable and restart to disable. Existing files are not deleted.
+
+Only future successful local BitcoinPool submissions with a measured BitcoinJob difficulty count. No recovery, database backfill, inbound relays or separate AuxPoW child records. The job's header-derived difficulty is expressed in the same units as network difficulty, not assigned or credited difficulty. No accounting/schema/API changes.
+
+Each 0600 atomic JSON snapshot is named uppercase hex SHA-256 of UTF-8 `poolId + NUL + miner` (case-sensitive, no worker), followed by `.json`. This is pseudonymous, not anonymous; never publish it. Fields: `pool`, `allTime`, `daily`. Both `allTime` and each element of `daily` contain `utc` (UTC share timestamp), `actual`, `network`, `ratio` (actual/network at the peak). Daily trend is the last 30 observed UTC days in ascending order, gaps omitted. All-time means since collection started, including across restarts with the same files.
+
+Telemetry is best effort: the bounded 8192-entry queue never waits for disk on submission. Overload, I/O errors, crashes and interrupted shutdown can lose observations. Loss warnings contain aggregate counts only. A corrupt snapshot may prevent further updates for that identity; restore privately while stopped. Never use these data to settle rewards.
+
+Release separately: verify the exact shared binary against all enabled pools and payment paths, run isolated PostgreSQL and root-only tests with native libraries, review/approve the signed build, back up and prepare rollback. Canary with payouts inhibited; check actual accepted/rejected submissions, restart persistence, file privacy, public API parity and queue/disk health before enabling generally.
