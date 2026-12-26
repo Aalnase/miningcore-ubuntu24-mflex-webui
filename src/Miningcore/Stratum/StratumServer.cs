@@ -6,7 +6,7 @@ using System.Reactive;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
+using System.Net.Security;
 using System.Text;
 using Autofac;
 using Microsoft.IO;
@@ -74,7 +74,7 @@ public abstract class StratumServer
     }
 
     protected readonly ConcurrentDictionary<string, StratumConnection> connections = new();
-    protected static readonly ConcurrentDictionary<string, X509Certificate2> certs = new();
+    private static readonly Dictionary<string, StratumTls> certs = new();
     protected static readonly HashSet<int> ignoredSocketErrors;
 
     protected static readonly MethodBase streamWriterCtor = typeof(StreamWriter).GetConstructor(
@@ -118,7 +118,7 @@ public abstract class StratumServer
             {
                 var socket = await server.AcceptAsync(ct);
 
-                AcceptConnection(socket, port, cert, ct);
+                AcceptConnection(socket, port, cert?.Current, ct);
             }
 
             catch(OperationCanceledException)
@@ -140,7 +140,7 @@ public abstract class StratumServer
         }
     }
 
-    private void AcceptConnection(Socket socket, StratumEndpoint port, X509Certificate2 cert, CancellationToken ct)
+    private void AcceptConnection(Socket socket, StratumEndpoint port, SslStreamCertificateContext cert, CancellationToken ct)
     {
         Task.Run(() => Guard(() =>
         {
@@ -323,27 +323,20 @@ public abstract class StratumServer
         connection.Disconnect();
     }
 
-    private X509Certificate2 GetTlsCert(StratumEndpoint port)
+    private static StratumTls GetTlsCert(StratumEndpoint port)
     {
+        var endpoint = port.PoolEndpoint;
+        if(!endpoint.Tls)
+            return null;
+
         lock(certs)
         {
-            if(port.PoolEndpoint.Tls)
+            if(!certs.TryGetValue(endpoint.TlsPfxFile, out var cert))
             {
-                if(!certs.TryGetValue(port.PoolEndpoint.TlsPfxFile, out var cert))
-                {
-                    cert = Guard(()=> new X509Certificate2(port.PoolEndpoint.TlsPfxFile, port.PoolEndpoint.TlsPfxPassword), ex =>
-                    {
-                        logger.Info(() => $"Failed to load TLS certificate {port.PoolEndpoint.TlsPfxFile}: {ex.Message}");
-                        throw ex;
-                    });
-
-                    certs.TryAdd(port.PoolEndpoint.TlsPfxFile, cert);
-                }
-
-                return cert;
+                cert = new StratumTls(endpoint.TlsPfxFile, endpoint.TlsPfxPassword);
+                certs.Add(endpoint.TlsPfxFile, cert);
             }
-            else
-                return null;
+            return cert;
         }
     }
 

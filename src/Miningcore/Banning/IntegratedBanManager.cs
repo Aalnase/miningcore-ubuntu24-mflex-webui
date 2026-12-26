@@ -24,8 +24,9 @@ public class IntegratedBanManager : IBanManager
         Contract.RequiresNonNull(address);
         Contract.Requires<ArgumentException>(duration.TotalMilliseconds > 0);
 
-        // don't ban loopback
-        if(address.Equals(IPAddress.Loopback) || address.Equals(IPAddress.IPv6Loopback))
+        // Dual-mode listeners report the local IPv4 probe as ::ffff:127.0.0.1.
+        var peer = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        if(peer.Equals(IPAddress.Loopback) || peer.Equals(IPAddress.IPv6Loopback))
             return;
 
         cache.Set(address.ToString(), string.Empty, duration);

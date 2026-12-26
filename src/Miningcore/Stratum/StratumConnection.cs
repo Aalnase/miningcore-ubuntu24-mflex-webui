@@ -102,7 +102,7 @@ public class StratumConnection
     #region API-Surface
 
     public async void DispatchAsync(Socket socket, CancellationToken ct,
-        StratumEndpoint endpoint, IPEndPoint remoteEndpoint, X509Certificate2 cert,
+        StratumEndpoint endpoint, IPEndPoint remoteEndpoint, SslStreamCertificateContext cert,
         Func<StratumConnection, JsonRpcRequest, CancellationToken, Task> onRequestAsync,
         Action<StratumConnection> onCompleted,
         Action<StratumConnection, Exception> onError)
@@ -139,7 +139,7 @@ public class StratumConnection
                     // TLS handshake
                     await sslStream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                     {
-                        ServerCertificate = cert,
+                        ServerCertificateContext = cert,
                         ClientCertificateRequired = false,
                         EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                         CertificateRevocationCheckMode = X509RevocationMode.NoCheck
