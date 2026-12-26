@@ -54,6 +54,9 @@ public static class BitcoinPaymentProcessingSafety
                 $"Pool {poolConfig.Id}: Bitcoin-family payment processing requires payoutOutboxEnabled=true",
                 poolConfig.Id);
 
+        if(extra.GetScheduleError() is { } error)
+            throw new PoolStartupException($"Pool {poolConfig.Id}: {error}", poolConfig.Id);
+
         ValidateFbPayouts(poolConfig, extra);
     }
 
@@ -93,8 +96,8 @@ public static class BitcoinPaymentProcessingSafety
             Reject("FB payout routing requires a complete AuxPoW RPC configuration");
         if(paymentConfig?.PayoutOutboxEnabled != true)
             Reject("FB payout routing requires payoutOutboxEnabled");
-        if(paymentConfig.PayoutIntervalDays < 0)
-            Reject("FB payoutIntervalDays must not be negative");
+        if(paymentConfig.GetScheduleError() is { } error)
+            Reject(error);
         if(config.MinimumConfirmations < 1)
             Reject("FB minimum confirmations must be positive");
         if(config.PaymentConfirmations < 1)

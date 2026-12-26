@@ -19,6 +19,11 @@ public class BitcoinPaymentProcessingConfigTests
 
         Assert.True(config.PayoutOutboxEnabled);
         Assert.Equal(7, config.PayoutIntervalDays);
+        Assert.Equal(0, config.PayoutIntervalHours);
+        Assert.True(config.HasPayoutSchedule());
+        var last = new System.DateTime(2026, 7, 1, 13, 20, 0, System.DateTimeKind.Utc);
+        Assert.False(config.IsPayoutDue(last.AddDays(7).AddTicks(-1), last));
+        Assert.True(config.IsPayoutDue(last.AddDays(7), last));
     }
 
     [Theory]
@@ -41,6 +46,33 @@ public class BitcoinPaymentProcessingConfigTests
             BitcoinPaymentProcessingSafety.Validate(config));
 
         Assert.Contains("payoutOutboxEnabled=true", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(1, 4)]
+    [InlineData(-1, 0)]
+    [InlineData(0, -4)]
+    [InlineData(0, 3)]
+    public void Validate_RejectsConflictingOrUnsupportedIntervals(int days, int hours)
+    {
+        var pool = new PoolConfig
+        {
+            Id = "btc",
+            Template = new BitcoinTemplate { Family = CoinFamily.Bitcoin },
+            PaymentProcessing = new PoolPaymentProcessingConfig
+            {
+                Enabled = true,
+                Extra = new Dictionary<string, object>
+                {
+                    ["payoutOutboxEnabled"] = true,
+                    ["payoutIntervalDays"] = days,
+                    ["payoutIntervalHours"] = hours,
+                },
+            },
+        };
+
+        var ex = Assert.Throws<PoolStartupException>(() => BitcoinPaymentProcessingSafety.Validate(pool));
+        Assert.Contains("payoutInterval", ex.Message);
     }
 
     [Fact]
@@ -238,6 +270,34 @@ public class BitcoinPaymentProcessingConfigTests
             BitcoinPaymentProcessingSafety.Validate(config));
 
         Assert.Contains("FB minimum payout must be positive", ex.Message);
+    }
+
+    [Fact]
+    public void ValidateFbRuntimeActivation_UsesParentSchedule()
+    {
+        var pool = new PoolConfig
+        {
+            Id = "btc",
+            Template = new BitcoinTemplate { Family = CoinFamily.Bitcoin },
+            Extra = JObject.Parse("""
+                {"auxPow":{"enabled":true,"rpcUrl":"http://127.0.0.1:8332","rpcUser":"user",
+                "rpcPassword":"password","rewardAddress":"reward",
+                "fbFirstPayouts":{"enabled":false,"minimumPayout":1,"minimumConfirmations":1,
+                "paymentConfirmations":1,"minersPayTxFees":true}}}
+                """).ToObject<Dictionary<string, object>>(),
+            PaymentProcessing = new PoolPaymentProcessingConfig
+            {
+                Enabled = true,
+                PayoutScheme = PayoutScheme.SOLO,
+                Extra = new Dictionary<string, object> { ["payoutOutboxEnabled"] = true, ["payoutIntervalHours"] = 4 },
+            },
+        };
+
+        BitcoinPaymentProcessingSafety.Validate(pool);
+        BitcoinPaymentProcessingSafety.ValidateFbRuntimeActivation(pool);
+        pool.PaymentProcessing.Extra["payoutIntervalDays"] = 1;
+        var ex = Assert.Throws<PoolStartupException>(() => BitcoinPaymentProcessingSafety.ValidateFbRuntimeActivation(pool));
+        Assert.Contains("payoutIntervalHours", ex.Message);
     }
 
     [Fact]

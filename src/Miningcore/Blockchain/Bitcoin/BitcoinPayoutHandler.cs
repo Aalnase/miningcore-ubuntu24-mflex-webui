@@ -283,21 +283,15 @@ public class BitcoinPayoutHandler : PayoutHandlerBase,
         if(amounts.Count == 0)
             return;
 
-        var payoutIntervalDays = extraPoolPaymentProcessingConfig?.PayoutIntervalDays ?? 0;
-        if(payoutIntervalDays < 0)
-            throw new InvalidOperationException("payoutIntervalDays must not be negative");
-        if(payoutIntervalDays > 0 && extraPoolPaymentProcessingConfig?.PayoutOutboxEnabled != true)
-            throw new InvalidOperationException("payoutIntervalDays requires payoutOutboxEnabled");
-
-        if(payoutIntervalDays > 0)
+        if(extraPoolPaymentProcessingConfig?.HasPayoutSchedule() == true)
         {
             DateTime? lastCompleted;
             using(var con = await cf.OpenConnectionAsync())
                 lastCompleted = await payoutOutboxRepository.GetLastCompletedAsync(con, poolConfig.Id, ct);
 
-            if(!PayoutSchedule.IsDue(clock.Now, lastCompleted, payoutIntervalDays))
+            if(!extraPoolPaymentProcessingConfig.IsPayoutDue(clock.Now, lastCompleted))
             {
-                logger.Info(() => $"[{LogCategory}] Weekly payout for {poolConfig.Id} is not due yet");
+                logger.Info(() => $"[{LogCategory}] Scheduled payout for {poolConfig.Id} is not due yet");
                 return;
             }
         }

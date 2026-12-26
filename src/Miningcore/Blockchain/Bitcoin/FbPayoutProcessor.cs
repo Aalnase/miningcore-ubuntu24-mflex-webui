@@ -140,8 +140,8 @@ public sealed class FbPayoutProcessor : BackgroundService
             throw new InvalidOperationException($"Pool {context.Pool.Id}: FB payout routing requires a complete AuxPoW RPC configuration");
         if(!context.PaymentConfig.PayoutOutboxEnabled)
             throw new InvalidOperationException($"Pool {context.Pool.Id}: FB payout routing requires payoutOutboxEnabled");
-        if(context.PaymentConfig.PayoutIntervalDays < 0)
-            throw new InvalidOperationException("FB payoutIntervalDays must not be negative");
+        if(context.PaymentConfig.GetScheduleError() is { } error)
+            throw new InvalidOperationException(error);
         if(context.Config.MinimumConfirmations < 1)
             throw new InvalidOperationException("FB minimum confirmations must be positive");
         if(context.Config.PaymentConfirmations < 1)
@@ -289,14 +289,13 @@ public sealed class FbPayoutProcessor : BackgroundService
             }
         }
 
-        if(context.PaymentConfig.PayoutIntervalDays > 0)
+        if(context.PaymentConfig.HasPayoutSchedule())
         {
             DateTime? lastCompleted;
             using(var con = await cf.OpenConnectionAsync())
                 lastCompleted = await outboxRepository.GetLastCompletedAsync(con,
                     context.AccountingPoolId, ct);
-            if(!PayoutSchedule.IsDue(clock.Now, lastCompleted,
-                context.PaymentConfig.PayoutIntervalDays))
+            if(!context.PaymentConfig.IsPayoutDue(clock.Now, lastCompleted))
                 return;
         }
 
