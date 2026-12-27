@@ -1,24 +1,25 @@
-# Miningcore Ubuntu 24 + MFLEX + WebUI
+# Miningcore Ubuntu 24.04 – MFLEX Mining Pool Installer
 
-A ready-to-install Ubuntu 24.04+ mining-pool stack for **MFLEX / Multiflex**.
+Run your own **MFLEX (Multiflex) SOLO mining pool** on Ubuntu 24.04 LTS.
+This Miningcore fork includes an installer for one MFLEX pool.
 
-This repository contains an Aalnase Miningcore fork plus installer scripts for a practical MFLEX pool server:
+- Build Miningcore for .NET 10 and Multiflex Core from source.
+- Set up PostgreSQL 18, systemd services, log rotation and database maintenance.
+- Choose a home setup for testing or a public pool for miners.
+- Optionally serve a basic static WebUI with Nginx and enable HTTPS with Let's Encrypt.
 
-- Miningcore built for .NET 10
-- PostgreSQL 18 database setup
-- Multiflex Core daemon/CLI built from source
-- generated MFLEX Miningcore pool config
-- optional static WebUI served by Nginx
-- optional Let's Encrypt HTTPS
-- systemd services, UFW, fail2ban, log rotation, and maintenance timer
+The installer configures **MFLEX only**. Other coins require manual setup.
+The optional WebUI is a starting point for your own site, not the custom GO-POOLMINING portal.
+
+> **Looking for a ready-to-use mining pool instead?** Visit [GO-POOLMINING](https://eu.go-poolmining.com/).
 
 The easiest path is the **bare-metal Ubuntu installer**. Docker is available for the Miningcore process itself, but Docker does **not** currently install the full MFLEX daemon + PostgreSQL + WebUI stack for you.
 
 ---
 
-## Quick install: full server
+## Quick install: MFLEX server
 
-Use this on a fresh Ubuntu 24.04 or newer VPS/server.
+Use this on a fresh Ubuntu 24.04 LTS VPS/server.
 
 ```bash
 apt update
@@ -72,7 +73,7 @@ sudo BUILD_JOBS=1 POOL_MODE=public \
 
 ### Operating system
 
-- Ubuntu 24.04 LTS or newer
+- Ubuntu 24.04 LTS
 - root or sudo access
 - public IPv4/IPv6 recommended for public pools
 
@@ -530,11 +531,10 @@ Run manually with your own config:
 
 ---
 
-## Legacy Lyra2 algorithms
+## Scope of support
 
-`Lyra2REv2` and `Lyra2REv3` are intentionally unsupported in this fork. Old example entries in `coins.json` remain because that file is a broad reference/template. Do not enable Monacoin or Verge-Lyra pools unless Lyra2 support is explicitly restored and verified against canonical network vectors.
-
----
+Entries in `coins.json` are templates, not a list of pools installed by this script.
+Legacy Lyra2REv2 and Lyra2REv3 are unsupported.
 
 ## Disclaimer
 
