@@ -1,33 +1,20 @@
-# Aalnase Miningcore
+# Miningcore Ubuntu 24.04 – MFLEX Mining Pool Installer
 
-Custom Miningcore fork maintained by Aalnase.
+Run your own **MFLEX (Multiflex) SOLO mining pool** on Ubuntu 24.04 LTS.
+This Miningcore fork includes an installer for one MFLEX pool.
 
-This fork is based on Miningcore and includes additional coin-specific integrations and fixes for selected coins, especially MFLEX / Multiflex, XELIS, and ZANO.
+- Build Miningcore for .NET 10 and Multiflex Core from source.
+- Set up PostgreSQL 18, systemd services, log rotation and database maintenance.
+- Choose a home setup for testing or a public pool for miners.
+- Optionally serve a basic static WebUI with Nginx and enable HTTPS with Let's Encrypt.
 
-Active branch:
+The installer configures **MFLEX only**. Other coins require manual setup.
+The optional WebUI is a starting point for your own site, not the custom GO-POOLMINING portal.
 
-    main
+> **Looking for a ready-to-use mining pool instead?** Visit [GO-POOLMINING](https://eu.go-poolmining.com/).
 
-There is no separate dev branch required for normal use.
-
----
-
-## Overview
-
-This repository contains a customized Miningcore version with:
-
-- MFLEX / Multiflex support
-- MFLEX-specific pool switch for config.json
-- XELIS support fixes
-- XELIS HashV3 native library integration
-- Automatic build and copy of libxelishashv3.so during dotnet publish
-- ZANO-related Miningcore compatibility fixes
-- Native source integration under src/Native/
-- Repository cleanup to avoid committing production configs, wallets, secrets, logs or database dumps
-
-This fork is intended for operators who need these additional coin integrations on top of Miningcore.
-
----
+This branch requires a reviewed source commit and a matching build environment.
+Read [Requirements](#requirements) before following [Configuration and installation](#configuration-and-installation).
 
 ## Clone
 
@@ -69,41 +56,11 @@ unchanged through the build. It publishes `MININGCORE-PROVENANCE` and a complete
 After a successful build, the output directory should contain:
 
     build/Miningcore
-    build/libxelishashv3.so
 
 Check the build output:
 
     test -x build/Miningcore && echo "Miningcore OK"
-    ls -lh build/libxelishashv3.so
     (cd build && sha256sum --check PAYLOAD-SHA256SUMS)
-
----
-
-## XELIS HashV3 native integration
-
-This fork includes the XELIS HashV3 native library source under:
-
-    src/Native/libxelishashv3/
-
-The vendored algorithm core at `src/Native/libxelishashv3/xelis_hash_v3.c` is
-byte-identical to `C/xelis_hash_v3.c` from
-`xelis-project/xelis-hash` commit `148d3e946075eb6a43c082bc9766699248f55f5a`.
-`verify-xelis-vendor.sh` pins that upstream core and the reviewed local CMake,
-wrapper, SIMD and BLAKE3 build-input manifest; publication fails on drift.
-
-During dotnet publish, the project automatically runs CMake and copies the resulting native library to the publish output:
-
-    build/libxelishashv3.so
-
-Manual copying is no longer required.
-
-This is no longer needed:
-
-    cp -a /tmp/xelis-hash/C/libxelishashv3.so build/
-
-The build integration is handled by:
-
-    src/Miningcore/Miningcore.csproj
 
 ---
 
@@ -111,7 +68,7 @@ The build integration is handled by:
 
 This fork includes support for MFLEX, the ticker for Multiflex.
 
-MFLEX requires coin-specific Miningcore behavior that is not part of standard upstream Miningcore. To keep this fork safe for other SHA256 coins, MFLEX-specific logic is enabled through a pool-level config switch.
+Enable MFLEX-specific behavior per pool in `config.json`.
 
 For MFLEX pools, add this section to the pool object in config.json:
 
@@ -139,16 +96,6 @@ The important part is:
     }
 
 When this switch is enabled, the fork applies MFLEX-specific behavior for that pool.
-
-For non-MFLEX coins, do not add the mflex section, or set it to false:
-
-    "mflex": {
-      "enabled": false
-    }
-
-This keeps other coins compatible with normal Miningcore behavior.
-
----
 
 A neutral example pool configuration is available at:
 
@@ -178,36 +125,11 @@ If MFLEX-specific behavior is not enabled where required, standard Miningcore be
 
 ---
 
-## ZANO notes
-
-This fork also contains ZANO-related Miningcore changes.
-
-The ZANO changes are intended to improve compatibility and runtime behavior for ZANO pool operation compared with the upstream base.
-
-Before running ZANO in production, verify:
-
-- daemon RPC configuration
-- wallet RPC configuration
-- pool address
-- coin definition
-- block template handling
-- share validation
-- block submission
-- payout behavior
-
-Useful check:
-
-    grep -RIn "Zano\|ZANO\|zano" src examples || true
-
-The exact production configuration depends on your local ZANO daemon, wallet and pool setup.
-
----
-
 ## Configuration and installation
 
 Production configuration files are not included in this repository.
 
-Use your own local `config.json`, or use the Ubuntu 24.04+ bare-metal installer. Docker is optional; Miningcore can run directly under systemd.
+Use your own local `config.json`, or use the Ubuntu 24.04 LTS bare-metal installer. Docker is optional; Miningcore can run directly under systemd.
 
 Bare-metal installer:
 
@@ -280,16 +202,6 @@ The container expects the Miningcore configuration at:
 ---
 
 
-## Branch policy
-
-Use only:
-
-    main
-
-The main branch is the active branch for cloning, building and deployment.
-
----
-
 ## Typical deployment flow
 
 Clone the immutable reviewed source as described in [Clone](#clone); never build a
@@ -303,7 +215,6 @@ Build through the locked, staged release path:
 Check:
 
     test -x build/Miningcore && echo "Miningcore OK"
-    ls -lh build/libxelishashv3.so
     (cd build && sha256sum --check PAYLOAD-SHA256SUMS)
 
 Run with your local config:
@@ -341,15 +252,14 @@ The container expects the Miningcore configuration at:
 For production, keep config.json outside the repository and mount it into the container.
 
 ---
-## Legacy Lyra2 algorithms
+## Scope of support
 
-`Lyra2REv2` and `Lyra2REv3` are intentionally unsupported in this fork. The old example entries in `coins.json` remain untouched because that file is used as a broad reference/template, but operators should not enable Monacoin or Verge-Lyra pools unless Lyra2 support is explicitly restored and verified against canonical network vectors.
-
----
+Entries in `coins.json` are templates, not a list of pools installed by this script.
+Legacy Lyra2REv2 and Lyra2REv3 are unsupported.
 
 ## Disclaimer
 
-This is a custom Miningcore fork for selected coin integrations.
+This installer targets MFLEX.
 
 Before using it in production, always test your daemon, wallet, pool configuration, native libraries, block submission and payout behavior in a controlled environment.
 
